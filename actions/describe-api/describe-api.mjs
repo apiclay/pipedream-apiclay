@@ -2,9 +2,10 @@ import apiclay from "../../apiclay.app.mjs";
 
 export default {
   key: "apiclay-describe-api",
-  name: "Describe ApiClay API",
-  description: "Inspect a vendor API's routes, inputs, pricing, and examples via MCP (apiclay_describe_api). Free. [See the documentation](https://apiclay.com/llms.txt)",
-  version: "0.0.1",
+  name: "Describe API",
+  description:
+    "Inspect a vendor API's routes, inputs, pricing, and examples. Free. [See the documentation](https://apiclay.com/llms.txt)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,

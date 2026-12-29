@@ -4,8 +4,8 @@ export default {
   key: "apiclay-add-client-app",
   name: "Add Routes or Origins to Client App",
   description:
-    "Add allowed API routes or https:// web origins to an existing ApiClay Client App via MCP (free). [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
-  version: "0.0.1",
+    "Add allowed API routes or https:// web origins to an existing client app. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,

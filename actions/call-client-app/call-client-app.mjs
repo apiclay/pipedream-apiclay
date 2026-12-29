@@ -4,8 +4,8 @@ export default {
   key: "apiclay-call-client-app",
   name: "Call Route as Client App",
   description:
-    "Test-call an allowed vendor route as an ApiClay Client App with its permission group and limits enforced via MCP (billed). [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
-  version: "0.0.1",
+    "Test-call an allowed vendor route as a client app with its permission group and limits enforced. Uses credits. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,
@@ -16,7 +16,7 @@ export default {
       propDefinition: [apiclay, "vendor"],
     },
     path: {
-      propDefinition: [apiclay, "path"],
+      propDefinition: [apiclay, "path", (c) => ({ vendor: c.vendor })],
     },
     method: {
       propDefinition: [apiclay, "method"],
@@ -29,8 +29,8 @@ export default {
     },
     body: {
       type: "object",
-      label: "JSON Request Body",
-      description: "Optional JSON body for POST/PUT/PATCH/DELETE requests.",
+      label: "Request Body (JSON)",
+      description: "Optional JSON body for POST, PUT, PATCH, and DELETE requests. Leave empty for GET.",
       optional: true,
     },
   },

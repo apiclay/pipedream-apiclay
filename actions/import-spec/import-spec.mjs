@@ -3,8 +3,9 @@ import apiclay, { VALID_IMPORT_KINDS } from "../../apiclay.app.mjs";
 export default {
   key: "apiclay-import-spec",
   name: "Import API Spec into Drafts",
-  description: "Parse pasted cURL, OpenAPI, Postman, HAR, or Chrome Recorder text into route drafts via POST /v1/import (free; pasted kinds only). [See the documentation](https://apiclay.com/llms.txt)",
-  version: "0.0.1",
+  description:
+    "Parse pasted cURL, OpenAPI, Postman, HAR, or Chrome Recorder text into route drafts (pasted text only). Free. [See the documentation](https://apiclay.com/llms.txt)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,

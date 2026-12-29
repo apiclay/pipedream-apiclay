@@ -2,22 +2,25 @@ import apiclay from "../../apiclay.app.mjs";
 
 export default {
   key: "apiclay-extract-url",
-  name: "Extract URL with ApiClay",
-  description: "Extract clean Markdown, Page JSON, DOM JSON, links, or text from 1 URL (GET) or up to 20 URLs (POST) via /v1/api/apiclay/extract. [See the documentation](https://apiclay.com/llms.txt)",
-  version: "0.0.1",
+  name: "Extract URL",
+  description:
+    "Extract clean Markdown, Page JSON, DOM JSON, links, or text from one webpage or up to 20 webpages. Uses credits. [See the documentation](https://apiclay.com/llms.txt)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,
     url: {
       type: "string",
       label: "Target URL (Single Mode)",
-      description: "Public http(s) URL to extract via GET /v1/api/apiclay/extract.",
+      description:
+        "Public http(s) URL to extract. For slow pages that take longer than 30 seconds, use Manage Bulk Websets.",
       optional: true,
     },
     urls: {
       type: "string[]",
       label: "Batch URLs (Optional, up to 20)",
-      description: "Array of 1-20 URLs to extract in batch via POST /v1/api/apiclay/extract.",
+      description:
+        "Array of 1-20 URLs to extract in one call. For slow pages or batches over 30 seconds, use Manage Bulk Websets.",
       optional: true,
     },
     outputMode: {
@@ -36,9 +39,13 @@ export default {
       propDefinition: [apiclay, "proxyConfig"],
       default: '{"apiclay":"residential","country":"US","cap_bytes":2000000}',
     },
+    useOwnProxy: {
+      propDefinition: [apiclay, "useOwnProxy"],
+    },
     extractSpec: {
       type: "string",
-      label: "Declarative Extract Spec JSON (X-ApiClay-Extract)",
+      label: "Declarative Extract Spec (JSON)",
+      description: "Optional structured extraction specification.",
       optional: true,
     },
   },
@@ -51,6 +58,7 @@ export default {
       waitUntil: this.waitUntil,
       htmlSelector: this.htmlSelector,
       proxyConfig: this.proxyConfig,
+      useOwnProxy: this.useOwnProxy,
       extractSpec: this.extractSpec,
     });
     $.export(

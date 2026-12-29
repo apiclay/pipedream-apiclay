@@ -1,7 +1,7 @@
 {
   "name": "@pipedream/apiclay",
   "version": "0.3.0",
-  "description": "Official Pipedream app, 17 actions, and auto-managed instant webhook source by ApiClay Team: search, describe, and call 1,500+ REST APIs, extract live webpages, run bulk Websets, manage Scheduled Monitors, Client Apps, Automations, and API listings, and emit HMAC-verified events.",
+  "description": "Official Pipedream app, 18 actions, and auto-managed instant webhook source by ApiClay Team: search, describe, and call 1,500+ REST APIs, manage async runs, extract live webpages, run bulk Websets, manage Scheduled Monitors, Client Apps, Automations, and API listings, and emit HMAC-verified events.",
   "keywords": [
     "pipedream",
     "pipedream-components",

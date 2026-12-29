@@ -3,6 +3,9 @@ import crypto from "node:crypto";
 export const DEFAULT_BASE_URL = "https://api.apiclay.com";
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 export const WEBHOOK_EVENT = "monitor.changed";
+export const MAX_INLINE_BINARY_BYTES = 2 * 1024 * 1024;
+export const MAX_TMP_BINARY_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120000;
 
 // UI dropdown suggestion lists (never enforced as client-side hard throws; the ApiClay API gateway is authoritative).
 export const VALID_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -55,6 +58,7 @@ export const VALID_API_STATUSES = ["public", "private"];
 export const VALID_WEBSET_KINDS = ["route", "extract"];
 export const VALID_WEBSET_EXPORTS = ["jsonl", "csv"];
 export const VALID_WEBSET_ACTIONS = ["pause", "resume", "cancel", "delete"];
+export const VALID_DIFF_MODES = ["sha256", "jsonpath"];
 export const MCP_TOOL_NAMES = [
   "apiclay_search_apis",
   "apiclay_describe_api",
@@ -76,6 +80,9 @@ export const MCP_TOOL_NAMES = [
   "apiclay_api_create",
 ];
 
+export const TEXT_TYPE_RE =
+  /^(text\/.*|application\/(.*\+)?(json|xml|jsonl|ndjson|x-ndjson|yaml|x-yaml|javascript|x-www-form-urlencoded)|image\/svg\+xml)$/i;
+
 const FORBIDDEN_HEADERS = new Set([
   "authorization",
   "token",
@@ -87,10 +94,26 @@ const FORBIDDEN_HEADERS = new Set([
   "transfer-encoding",
 ]);
 
+const USER_DATA_KEYS = new Set([
+  "target",
+  "trigger_route",
+  "input",
+  "inputs",
+  "result",
+  "output_json",
+  "last_sample",
+  "extract",
+  "browser_actions",
+  "variable_defaults",
+]);
+
 const CONTROL_CHAR_RE = /[\r\n\0-\x1f\x7f]/;
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
 const HTTP_METHOD_RE = /^[A-Z][A-Z0-9!#$%&'*+.^_`|~-]*$/;
 const STRICT_INT_RE = /^\d+$/;
+const HOST_PORT_RE = /^[^\s@/?#\\]+:(\d{1,5})$/;
+const MAX_ACCOUNT_STATUS_DAYS = 7;
+const MAX_UNIX_SECONDS = 253402300799;
 
 export function assertNoControlChars(value, label) {
   const str = String(value);
@@ -229,6 +252,15 @@ export function parseOptionalNumber(value, fieldName) {
   return num;
 }
 
+export function parseOptionalBoolean(value, fieldName) {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value === "boolean") return value;
+  const text = String(value).trim().toLowerCase();
+  if (text === "true") return true;
+  if (text === "false") return false;
+  throw new Error(`${fieldName} must be true or false`);
+}
+
 export function validateImportKind(kind) {
   if (kind === undefined || kind === null || String(kind).trim() === "") return "auto";
   const raw = String(kind);
@@ -237,11 +269,21 @@ export function validateImportKind(kind) {
 }
 
 export function validateApiCreatePayload(payload) {
-  const obj = parseJsonObject(payload, "apiPayload");
+  const obj = parseJsonObject(payload, "API listing payload");
   if (!obj) throw new Error("API listing JSON payload is required");
   const out = { ...obj };
   if (typeof out.status === "string") out.status = out.status.trim();
   return out;
+}
+
+function parseJsonValue(text, fieldName) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(
+      `"${fieldName}" is not valid JSON. If you mapped a value from an earlier step, unescaped quotes or line breaks can break the JSON.`,
+    );
+  }
 }
 
 export function parseJsonArray(value, fieldName) {
@@ -250,16 +292,26 @@ export function parseJsonArray(value, fieldName) {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return undefined;
-    let parsed;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      throw new Error(`${fieldName} must be valid JSON`);
-    }
+    const parsed = parseJsonValue(trimmed, fieldName);
     if (!Array.isArray(parsed)) throw new Error(`${fieldName} must be a JSON array`);
     return parsed;
   }
   throw new Error(`${fieldName} must be a JSON array`);
+}
+
+export function parseEntries(value, fieldName) {
+  if (value === undefined || value === null || value === "") return undefined;
+  const list =
+    typeof value === "string" && value.trim().startsWith("[")
+      ? parseJsonArray(value, fieldName) || []
+      : Array.isArray(value)
+        ? value
+        : [value];
+  const entries = list
+    .flatMap((entry) => String(entry ?? "").split(/[\r\n,]+/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return entries.length > 0 ? entries : undefined;
 }
 
 export function normalizeRoutePath(routePath) {
@@ -313,23 +365,11 @@ export function normalizeClientAppRoutes(routes, required = false) {
 
 export function normalizeWebOrigins(origins) {
   if (origins === undefined || origins === null || origins === "") return undefined;
-  let arr;
-  if (Array.isArray(origins)) {
-    arr = origins;
-  } else if (typeof origins === "string") {
-    const trimmed = origins.trim();
-    if (!trimmed) return undefined;
-    arr = trimmed.startsWith("[")
-      ? parseJsonArray(trimmed, "web_origins")
-      : trimmed.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
-  } else {
-    throw new Error("web_origins must be an array or newline/comma-separated list");
-  }
-  if (!arr || arr.length === 0) return undefined;
-  return arr.map((origin, idx) => {
-    const rawStr = String(origin ?? "");
-    assertNoControlChars(rawStr, `web_origins[${idx}]`);
-    const clean = rawStr.trim().replace(/\/+$/, "");
+  const entries = parseEntries(origins, "web_origins");
+  if (!entries || entries.length === 0) return undefined;
+  return entries.map((origin, idx) => {
+    assertNoControlChars(origin, `web_origins[${idx}]`);
+    const clean = origin.replace(/\/+$/, "");
     if (!clean) throw new Error(`web_origins[${idx}] must be a non-empty origin string`);
     return clean;
   });
@@ -341,18 +381,111 @@ export function parseJsonObject(value, fieldName) {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return undefined;
-    let parsed;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      throw new Error(`${fieldName} must be valid JSON`);
-    }
+    const parsed = parseJsonValue(trimmed, fieldName);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error(`${fieldName} must be a JSON object`);
     }
     return parsed;
   }
   throw new Error(`${fieldName} must be a JSON object`);
+}
+
+export function parsePairs(value, fieldName) {
+  const obj = parseJsonObject(value, fieldName);
+  if (!obj) return undefined;
+  const rows = Object.entries(obj).filter(([name, v]) => name.trim() && v !== undefined && v !== null);
+  return rows.length > 0 ? Object.fromEntries(rows) : undefined;
+}
+
+export function parseTextPairs(value, fieldName) {
+  const pairs = parsePairs(value, fieldName);
+  if (!pairs) return undefined;
+  return Object.fromEntries(Object.entries(pairs).map(([name, v]) => [name, String(v)]));
+}
+
+export function parseRequestBody(method, value, fieldName = "Request body") {
+  const body = parseJsonObject(value, fieldName);
+  if (body === undefined || (method !== "GET" && method !== "HEAD")) return body;
+  if (Object.keys(body).length === 0) return undefined;
+  throw new Error(
+    `"${fieldName}" cannot be sent with ${method}. Choose another HTTP method, or leave this field empty.`,
+  );
+}
+
+export function isoTime(seconds) {
+  if (typeof seconds === "string" && /^\d{4}-\d{2}-\d{2}T/.test(seconds)) {
+    return seconds;
+  }
+  if (seconds === null || seconds === undefined || seconds === "" || typeof seconds === "boolean") {
+    return "";
+  }
+  const raw = Number(seconds);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return "";
+  }
+  const normalizedSec = raw >= 1e12 ? raw / 1000 : raw;
+  if (!Number.isFinite(normalizedSec) || normalizedSec <= 0 || normalizedSec > MAX_UNIX_SECONDS) {
+    return "";
+  }
+  const ms = normalizedSec * 1000;
+  if (!Number.isFinite(ms) || ms <= 0 || ms > 8.64e15) {
+    return "";
+  }
+  try {
+    const date = new Date(ms);
+    if (!Number.isFinite(date.getTime())) return "";
+    return date.toISOString();
+  } catch {
+    return "";
+  }
+}
+
+export function withIsoDates(value) {
+  if (Array.isArray(value)) return value.map(withIsoDates);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => {
+      if (USER_DATA_KEYS.has(key)) return [key, v];
+      return [key, typeof v === "number" && key.endsWith("_at") ? isoTime(v) : withIsoDates(v)];
+    }),
+  );
+}
+
+export function isTextContentType(contentType) {
+  const mediaType = String(contentType || "").split(";")[0].trim();
+  return !mediaType || TEXT_TYPE_RE.test(mediaType);
+}
+
+export function guessFileExtension(contentType) {
+  const mediaType = String(contentType || "").split(";")[0].trim().toLowerCase();
+  const map = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "application/pdf": "pdf",
+    "application/zip": "zip",
+    "application/gzip": "gz",
+    "audio/mpeg": "mp3",
+    "video/mp4": "mp4",
+  };
+  return map[mediaType] || "bin";
+}
+
+function hasHeaderCaseInsensitive(headers, targetName) {
+  if (!headers || typeof headers !== "object") return false;
+  const needle = targetName.toLowerCase();
+  return Object.keys(headers).some((k) => k.toLowerCase() === needle);
+}
+
+function setHeaderCaseInsensitive(headers, name, value) {
+  const needle = name.toLowerCase();
+  for (const existing of Object.keys(headers)) {
+    if (existing.toLowerCase() === needle && existing !== name) {
+      delete headers[existing];
+    }
+  }
+  headers[name] = value;
 }
 
 export function sanitizeCustomHeaders(headers) {
@@ -366,13 +499,35 @@ export function sanitizeCustomHeaders(headers) {
     if (CONTROL_CHAR_RE.test(name) || CONTROL_CHAR_RE.test(strVal)) {
       throw new Error(`Header "${name}" contains control characters`);
     }
-    out[name] = strVal;
+    setHeaderCaseInsensitive(out, name, strVal);
   }
   return out;
 }
 
-export function normalizeProxyConfig(proxyConfig) {
-  const obj = parseJsonObject(proxyConfig, "proxyConfig");
+export function ownProxyFromConnection(auth) {
+  const read = (key) => assertNoControlChars(String((auth && auth[key]) || ""), key);
+  const hostname = read("proxy_hostname").trim();
+  if (!hostname) {
+    throw new Error(
+      'Enter the proxy host and port in your connected ApiClay account first, or disable "Use My Own Proxy".',
+    );
+  }
+  const match = HOST_PORT_RE.exec(hostname);
+  const port = match ? Number(match[1]) : 0;
+  if (!match || port < 1 || port > 65535) {
+    throw new Error(
+      "The proxy host and port in your connected ApiClay account must look like proxy.example.com:8080, without http:// or credentials.",
+    );
+  }
+  return {
+    hostname,
+    username: read("proxy_username").trim(),
+    password: read("proxy_password"),
+  };
+}
+
+export function normalizeProxyConfig(proxyConfig, auth) {
+  const obj = parseJsonObject(proxyConfig, "Proxy configuration");
   if (!obj) return undefined;
   const clean = { ...obj };
   if (clean.apiclay !== undefined) {
@@ -397,7 +552,28 @@ export function normalizeProxyConfig(proxyConfig) {
   if (clean.hostname !== undefined) {
     const h = String(clean.hostname).trim();
     assertNoControlChars(h, "proxy.hostname");
+    if (h) {
+      const match = HOST_PORT_RE.exec(h);
+      const port = match ? Number(match[1]) : 0;
+      if (!match || port < 1 || port > 65535) {
+        throw new Error(
+          "proxy.hostname must look like proxy.example.com:8080 (port 1-65535), without http:// or credentials.",
+        );
+      }
+    }
     clean.hostname = h;
+    // Attach saved proxy_password only when a saved host is configured and matches case-insensitively.
+    const savedHost = String((auth && auth.proxy_hostname) || "").trim();
+    if (
+      h &&
+      !clean.password &&
+      auth &&
+      auth.proxy_password &&
+      Boolean(savedHost) &&
+      savedHost.toLowerCase() === h.toLowerCase()
+    ) {
+      clean.password = String(auth.proxy_password);
+    }
   }
   assertNoControlChars(JSON.stringify(clean), "proxyConfig");
   return clean;
@@ -498,6 +674,81 @@ function readHeadersMap(headers) {
   return out;
 }
 
+async function readBoundedBinary(resp, respHeaders, maxBytes) {
+  const clRaw = respHeaders["content-length"];
+  if (clRaw !== undefined && /^\d+$/.test(String(clRaw).trim())) {
+    const cl = Number.parseInt(String(clRaw).trim(), 10);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      if (resp.body && typeof resp.body.cancel === "function") {
+        try {
+          await resp.body.cancel();
+        } catch {
+          // Ignore cancel error on already-closed streams.
+        }
+      }
+      return { buffer: null, byteLength: cl, exceededLimit: true };
+    }
+  }
+
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const chunk = Buffer.isBuffer(value)
+          ? value
+          : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        total += chunk.length;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore stream cancel error.
+          }
+          return { buffer: null, byteLength: total, exceededLimit: true };
+        }
+        chunks.push(chunk);
+      }
+      return { buffer: Buffer.concat(chunks, total), byteLength: total, exceededLimit: false };
+    } finally {
+      if (typeof reader.releaseLock === "function") {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore lock release error.
+        }
+      }
+    }
+  }
+
+  if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
+    const chunks = [];
+    let total = 0;
+    for await (const value of resp.body) {
+      const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      total += chunk.length;
+      if (total > maxBytes) {
+        return { buffer: null, byteLength: total, exceededLimit: true };
+      }
+      chunks.push(chunk);
+    }
+    return { buffer: Buffer.concat(chunks, total), byteLength: total, exceededLimit: false };
+  }
+
+  const buffer =
+    typeof resp.arrayBuffer === "function"
+      ? Buffer.from(await resp.arrayBuffer())
+      : Buffer.from(await resp.text(), "binary");
+  if (buffer.length > maxBytes) {
+    return { buffer: null, byteLength: buffer.length, exceededLimit: true };
+  }
+  return { buffer, byteLength: buffer.length, exceededLimit: false };
+}
+
 export default {
   type: "app",
   app: "apiclay",
@@ -505,12 +756,30 @@ export default {
     vendor: {
       type: "string",
       label: "Vendor Username",
-      description: "Vendor slug returned by Search ApiClay APIs (e.g. `acme-data`).",
+      description: "Vendor slug returned by Search APIs (for example `acme-data`).",
     },
     path: {
       type: "string",
       label: "Route Path",
-      description: "Route path after `/v1/api/<vendor>/`, or the table name for database/spreadsheet APIs. No query string.",
+      description: "Route path for the selected vendor, or the table name for database or spreadsheet APIs (no query string).",
+      async options({ vendor } = {}) {
+        const cleanVendor = String(vendor || "").trim();
+        if (!cleanVendor) return [];
+        try {
+          const desc = await this.describeApi({ vendor: cleanVendor });
+          const routes = Array.isArray(desc?.routes) ? desc.routes : [];
+          return routes
+            .map((r) => {
+              const rawPath = String(r?.path || "").trim().replace(/^\/+/, "");
+              if (!rawPath) return null;
+              const method = String(r?.method || "GET").trim().toUpperCase();
+              return { label: `${method} ${rawPath}`, value: rawPath };
+            })
+            .filter(Boolean);
+        } catch {
+          return [];
+        }
+      },
     },
     method: {
       type: "string",
@@ -522,60 +791,143 @@ export default {
     datasourceType: {
       type: "string",
       label: "Datasource Type",
-      description: "Optional ApiClay datasource filter.",
+      description: "Optional datasource filter.",
       options: VALID_DATASOURCE_TYPES,
       optional: true,
     },
     htmlMode: {
       type: "string",
-      label: "HTML Output Mode (X-ApiClay-Html)",
-      description: "Optional HTML conversion format.",
+      label: "HTML Output Mode",
+      description: "Optional conversion format for routes returning a web page. `screenshot`, `screenshot_full`, and `pdf` return binary files.",
       options: VALID_HTML_OUTPUT_MODES,
       optional: true,
     },
     extractOutputMode: {
       type: "string",
-      label: "Output Mode (X-ApiClay-Html)",
+      label: "Output Format",
       description: "Output representation for URL extraction.",
       options: VALID_EXTRACT_OUTPUT_MODES,
       default: "markdown",
+      optional: true,
     },
     renderMode: {
       type: "string",
-      label: "Render Mode (X-ApiClay-Render)",
-      description: "Static HTTP, Headless Browser (JS), or Auto escalation.",
+      label: "Render Mode",
+      description: "Static HTTP, Headless Browser (JS), or automatic fallback.",
       options: ["auto", "static", "js"],
       default: "auto",
       optional: true,
     },
     waitUntil: {
       type: "string",
-      label: "Wait Until (X-ApiClay-Wait-Until)",
-      description: "Optional browser wait condition.",
+      label: "Wait Until",
+      description: "Optional browser wait condition when rendering in a browser.",
       options: VALID_WAIT_UNTIL_MODES,
       optional: true,
     },
     htmlSelector: {
       type: "string",
-      label: "CSS Selector (X-ApiClay-Html-Selector)",
-      description: "Optional CSS selector to scope HTML extraction.",
+      label: "CSS Selector",
+      description: "Optional CSS selector to return only part of a page (for example `main`).",
       optional: true,
     },
     proxyConfig: {
       type: "string",
-      label: "Proxy Config JSON (X-Proxy-Config)",
-      description: 'JSON object such as `{"apiclay":"residential","country":"US","cap_bytes":2000000}` or `{"hostname":"host:port","username":"","password":""}`.',
+      label: "Proxy Configuration (JSON)",
+      description:
+        'Optional ApiClay proxy JSON such as `{"apiclay":"residential","country":"US","cap_bytes":2000000}`. For your own proxy, enable Use My Own Proxy instead and never place passwords here.',
       optional: true,
+    },
+    useOwnProxy: {
+      type: "boolean",
+      label: "Use My Own Proxy",
+      description:
+        "Use the custom proxy host, username, and password stored in your connected ApiClay account. When enabled, other proxy settings are ignored.",
+      default: false,
+      optional: true,
+    },
+    monitorId: {
+      type: "string",
+      label: "Monitor",
+      description: "Select a scheduled monitor from your account.",
+      async options() {
+        const res = await this.listMonitors();
+        const monitors = Array.isArray(res?.monitors) ? res.monitors : [];
+        return monitors.map((m) => ({
+          label: m.name ? `${m.name} (${m.monitor_id})` : m.monitor_id,
+          value: m.monitor_id,
+        }));
+      },
+    },
+    websetId: {
+      type: "string",
+      label: "Webset",
+      description: "Select a bulk webset job from your account.",
+      async options() {
+        const res = await this.listWebsets();
+        const websets = Array.isArray(res?.websets) ? res.websets : [];
+        return websets.map((w) => ({
+          label: w.name ? `${w.name}${w.status ? ` (${w.status})` : ` (${w.webset_id})`}` : w.webset_id,
+          value: w.webset_id,
+        }));
+      },
+    },
+    automationId: {
+      type: "string",
+      label: "Automation",
+      description: "Select a saved automation from your account.",
+      async options() {
+        const res = await this.listAutomations();
+        const automations = Array.isArray(res?.automations) ? res.automations : [];
+        return automations.map((a) => ({
+          label: a.name ? `${a.name} (${a.automation_id})` : a.automation_id,
+          value: a.automation_id,
+        }));
+      },
     },
     appId: {
       type: "string",
-      label: "Client App ID",
-      description: "Public Client App ID such as `app_1234abcd`.",
+      label: "Client App",
+      description: "Select a client app (for example `app_1234abcd`).",
+      async options({ prevContext } = {}) {
+        if (prevContext?.done) {
+          return { options: [], context: { done: true } };
+        }
+        const maxPages = 20;
+        const page = Number(prevContext?.page || 0);
+        const seenCursors = new Set(Array.isArray(prevContext?.seenCursors) ? prevContext.seenCursors : []);
+        const currentCursor = prevContext?.cursor ? String(prevContext.cursor).trim() : "";
+        if (page >= maxPages) {
+          return { options: [], context: { done: true, page, seenCursors: Array.from(seenCursors) } };
+        }
+        if (currentCursor) {
+          seenCursors.add(currentCursor);
+        }
+        const res = await this.listClientApps({ cursor: currentCursor || undefined });
+        const apps = Array.isArray(res?.apps) ? res.apps : [];
+        const options = apps.map((app) => ({
+          label: `${app.name || app.app_id}${app.platform ? ` (${app.platform})` : ""}`,
+          value: app.app_id,
+        }));
+        const nextCursor = String(res?.next_cursor || "").trim();
+        const nextPage = page + 1;
+        if (!nextCursor || nextCursor === currentCursor || seenCursors.has(nextCursor) || nextPage >= maxPages) {
+          return {
+            options,
+            context: { done: true, page: nextPage, seenCursors: Array.from(seenCursors) },
+          };
+        }
+        seenCursors.add(nextCursor);
+        return {
+          options,
+          context: { cursor: nextCursor, page: nextPage, seenCursors: Array.from(seenCursors) },
+        };
+      },
     },
     platform: {
       type: "string",
       label: "Platform",
-      description: "Target Client App platform.",
+      description: "Target client app platform.",
       options: VALID_CLIENT_APP_PLATFORMS,
       default: "web",
     },
@@ -607,29 +959,135 @@ export default {
         Authorization: `Bearer ${this._apiKey()}`,
       };
     },
-    async _makeRequest({ url, method = "GET", headers = {}, body, fetchImpl = globalThis.fetch }) {
-      const resp = await fetchImpl(url, {
+    async _makeRequest({
+      url,
+      method = "GET",
+      headers = {},
+      body,
+      allowBinary = false,
+      maxBinaryBytes = MAX_INLINE_BINARY_BYTES,
+      fetchImpl = globalThis.fetch,
+    }) {
+      const fetchInit = {
         method,
         headers,
         body,
-      });
-      const respHeaders = readHeadersMap(resp.headers);
-      const text = await resp.text();
-      if (!resp.ok) {
-        let message = `HTTP ${resp.status}`;
-        try {
-          const parsed = JSON.parse(text);
-          const code = parsed?.code || parsed?.error?.code || "";
-          const detail = parsed?.message || parsed?.error?.message || (typeof parsed?.error === "string" ? parsed.error : "");
-          if (code || detail) message = `HTTP ${resp.status}${code ? ` (${code})` : ""}: ${detail}`;
-        } catch {
-          if (text) message = `HTTP ${resp.status}: ${text.slice(0, 300)}`;
+        redirect: "manual",
+      };
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        fetchInit.signal = AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS);
+      }
+      const resp = await fetchImpl(url, fetchInit);
+      if ((resp.status >= 300 && resp.status < 400) || resp.type === "opaqueredirect") {
+        if (resp.body && typeof resp.body.cancel === "function") {
+          try {
+            await resp.body.cancel();
+          } catch {
+            // Ignore cancel errors on redirect responses.
+          }
         }
-        const err = new Error(message);
+        const err = new Error(
+          `Unexpected redirect (HTTP ${resp.status}). Redirects are disabled to protect credentials.`,
+        );
         err.status = resp.status;
+        err.code = "REDIRECT_BLOCKED";
         throw err;
       }
-      return { status: resp.status, headers: respHeaders, text };
+      const respHeaders = readHeadersMap(resp.headers);
+      const contentType = respHeaders["content-type"] || "";
+
+      if (allowBinary && String(method || "GET").toUpperCase() !== "HEAD" && resp.ok && !isTextContentType(contentType)) {
+        const { buffer, byteLength, exceededLimit } = await readBoundedBinary(resp, respHeaders, maxBinaryBytes);
+        return {
+          status: resp.status,
+          headers: respHeaders,
+          text: "",
+          buffer,
+          byteLength,
+          binaryTruncated: exceededLimit,
+          isBinary: true,
+        };
+      }
+
+      const text = await resp.text();
+      if (!resp.ok) {
+        let parsed = {};
+        try {
+          const raw = JSON.parse(text);
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            parsed = raw;
+          }
+        } catch {
+          // Non-JSON error body handled below.
+        }
+
+        const ownCode =
+          typeof parsed.code === "string" && parsed.code === parsed.error ? parsed.code : undefined;
+        let pathname = String(url || "");
+        try {
+          pathname = new URL(pathname).pathname;
+        } catch {
+          pathname = pathname.split("?")[0];
+        }
+        const lowerPath = pathname.toLowerCase();
+        const calledApi = lowerPath.includes("/v1/api/") && !lowerPath.includes("/v1/api/apiclay/");
+        const fallbackCode = parsed?.code || parsed?.error?.code || "";
+        const detail = String(
+          parsed?.message ||
+            parsed?.error?.message ||
+            (typeof parsed?.error === "string" ? parsed.error : "") ||
+            text,
+        );
+
+        let message;
+        let errCode = ownCode || fallbackCode || undefined;
+
+        if (ownCode === "AUTH_FAILED" || (resp.status === 401 && !calledApi)) {
+          message = "ApiClay no longer accepts this API key. Check or reconnect your ApiClay account.";
+          errCode = "AUTH_FAILED";
+        } else if (resp.status === 402 && (ownCode === "INSUFFICIENT_BALANCE" || !calledApi)) {
+          message = "Insufficient ApiClay credits (HTTP 402). Top up your wallet at https://apiclay.com/dashboard/credits.";
+          errCode = "INSUFFICIENT_BALANCE";
+        } else if (resp.status === 401 || resp.status === 402) {
+          message = `The API you called answered with HTTP ${resp.status}: ${detail.slice(0, 500)} (This comes from that API, not from your ApiClay account.)`;
+          errCode = "CALLED_API_ERROR";
+        } else if (resp.status === 403 && ownCode) {
+          const suffix = detail && detail !== ownCode ? `: ${detail.slice(0, 500)}` : "";
+          message = `ApiClay rejected this request (HTTP 403 ${ownCode})${suffix}`;
+          errCode = ownCode;
+        } else if (resp.status === 403 && calledApi) {
+          message = `The API you called answered with HTTP 403: ${detail.slice(0, 500)} (This comes from that API, not from your ApiClay account.)`;
+          errCode = "CALLED_API_ERROR";
+        } else if (
+          (resp.status === 429 && !calledApi) ||
+          ownCode === "RATE_LIMIT_REACHED" ||
+          ownCode === "POLICY_LIMIT_EXCEEDED"
+        ) {
+          if (ownCode === "POLICY_LIMIT_EXCEEDED") {
+            const suffix = detail && detail !== ownCode ? `: ${detail.slice(0, 500)}` : ". Retry shortly.";
+            message = `ApiClay rate or policy limit reached (HTTP ${resp.status} POLICY_LIMIT_EXCEEDED)${suffix}`;
+            errCode = "POLICY_LIMIT_EXCEEDED";
+          } else {
+            const suffix = detail && detail !== ownCode ? `: ${detail.slice(0, 500)}` : ". Retry shortly.";
+            message = `ApiClay rate limit reached (HTTP ${resp.status})${suffix}`;
+            errCode = ownCode || "RATE_LIMIT_REACHED";
+          }
+        } else if (resp.status === 429) {
+          message = `The API you called answered with HTTP 429: ${detail.slice(0, 500)} (This comes from that API, not from your ApiClay account.)`;
+          errCode = "CALLED_API_RATE_LIMIT";
+        } else if (fallbackCode || detail) {
+          message = `HTTP ${resp.status}${fallbackCode ? ` (${fallbackCode})` : ""}: ${detail.slice(0, 500)}`;
+        } else {
+          message = `HTTP ${resp.status}`;
+        }
+
+        const err = new Error(message);
+        err.status = resp.status;
+        if (errCode) err.code = errCode;
+        throw err;
+      }
+
+      return { status: resp.status, headers: respHeaders, text, isBinary: false };
     },
     async _mcpRpc(payload, fetchImpl) {
       const { text } = await this._makeRequest({
@@ -712,19 +1170,15 @@ export default {
         path: normalizeRoutePath(path),
         method: upperMethod,
       };
-      const queryObj = parseJsonObject(query, "query");
+      const queryObj = parseTextPairs(query, "Query parameters");
       if (queryObj && Object.keys(queryObj).length > 0) {
-        const strQuery = {};
-        for (const [k, v] of Object.entries(queryObj)) {
-          if (v !== undefined && v !== null) strQuery[k] = String(v);
-        }
-        args.query = strQuery;
+        args.query = queryObj;
       }
-      if (upperMethod !== "GET") {
-        const bodyObj = parseJsonObject(body, "body");
-        if (bodyObj !== undefined) args.body = bodyObj;
+      const bodyObj = parseRequestBody(upperMethod, body, "Request body");
+      if (bodyObj !== undefined) {
+        args.body = bodyObj;
       }
-      const cleanHeaders = sanitizeCustomHeaders(parseJsonObject(headers, "headers"));
+      const cleanHeaders = sanitizeCustomHeaders(parsePairs(headers, "Custom headers"));
       if (Object.keys(cleanHeaders).length > 0) args.headers = cleanHeaders;
       const rpc = await this._mcpRpc(
         {
@@ -848,17 +1302,13 @@ export default {
         path: normalizeRoutePath(path),
         method: upperMethod,
       };
-      const queryObj = parseJsonObject(query, "query");
+      const queryObj = parseTextPairs(query, "Query parameters");
       if (queryObj && Object.keys(queryObj).length > 0) {
-        const strQuery = {};
-        for (const [k, v] of Object.entries(queryObj)) {
-          if (v !== undefined && v !== null) strQuery[k] = String(v);
-        }
-        args.query = strQuery;
+        args.query = queryObj;
       }
-      if (upperMethod !== "GET") {
-        const bodyObj = parseJsonObject(body, "body");
-        if (bodyObj !== undefined) args.body = bodyObj;
+      const bodyObj = parseRequestBody(upperMethod, body, "Request body");
+      if (bodyObj !== undefined) {
+        args.body = bodyObj;
       }
       const rpc = await this._mcpRpc(
         {
@@ -882,38 +1332,63 @@ export default {
       renderMode,
       htmlSelector,
       proxyConfig,
+      useOwnProxy,
       requestId,
       asyncMode,
+      saveToTmp = false,
+      returnRawBuffer = false,
+      maxBinaryBytes,
       fetchImpl,
     } = {}) {
       const cleanVendor = validateVendor(vendor);
       const cleanPath = normalizeRoutePath(path);
       const upperMethod = validateHttpMethod(method);
 
-      const reqHeaders = this._headers({
-        ...parseJsonObject(headers, "headers"),
-        Accept: "application/json, text/plain;q=0.9, */*;q=0.5",
-      });
+      const reqHeaders = this._headers(parsePairs(headers, "Custom headers") || {});
+      if (!hasHeaderCaseInsensitive(reqHeaders, "accept")) {
+        reqHeaders.Accept = "application/json, text/plain;q=0.9, */*;q=0.5";
+      }
       if (asyncMode === true) {
-        reqHeaders["X-ApiClay-Async"] = "true";
+        setHeaderCaseInsensitive(reqHeaders, "X-ApiClay-Async", "true");
       }
       if (htmlMode && String(htmlMode).trim()) {
-        reqHeaders["X-ApiClay-Html"] = assertNoControlChars(String(htmlMode).trim(), "X-ApiClay-Html");
+        setHeaderCaseInsensitive(
+          reqHeaders,
+          "X-ApiClay-Html",
+          assertNoControlChars(String(htmlMode).trim(), "X-ApiClay-Html"),
+        );
       }
       if (renderMode && String(renderMode).trim()) {
-        reqHeaders["X-ApiClay-Render"] = assertNoControlChars(String(renderMode).trim(), "X-ApiClay-Render");
+        setHeaderCaseInsensitive(
+          reqHeaders,
+          "X-ApiClay-Render",
+          assertNoControlChars(String(renderMode).trim(), "X-ApiClay-Render"),
+        );
       }
       if (htmlSelector && String(htmlSelector).trim()) {
-        reqHeaders["X-ApiClay-Html-Selector"] = assertNoControlChars(String(htmlSelector).trim(), "X-ApiClay-Html-Selector");
+        setHeaderCaseInsensitive(
+          reqHeaders,
+          "X-ApiClay-Html-Selector",
+          assertNoControlChars(String(htmlSelector).trim(), "X-ApiClay-Html-Selector"),
+        );
       }
-      const proxy = normalizeProxyConfig(proxyConfig);
-      if (proxy) reqHeaders["X-Proxy-Config"] = JSON.stringify(proxy);
+      const proxy =
+        useOwnProxy === true
+          ? ownProxyFromConnection(this.$auth)
+          : normalizeProxyConfig(proxyConfig, this.$auth);
+      if (proxy) {
+        setHeaderCaseInsensitive(reqHeaders, "X-Proxy-Config", JSON.stringify(proxy));
+      }
       if (requestId && String(requestId).trim()) {
-        reqHeaders["X-Request-ID"] = assertNoControlChars(String(requestId).trim(), "X-Request-ID");
+        setHeaderCaseInsensitive(
+          reqHeaders,
+          "X-Request-ID",
+          assertNoControlChars(String(requestId).trim(), "X-Request-ID"),
+        );
       }
 
       let url = `${this._baseUrl()}/v1/api/${encodeURIComponent(cleanVendor)}/${cleanPath}`;
-      const queryObj = parseJsonObject(query, "query");
+      const queryObj = parsePairs(query, "Query parameters");
       if (queryObj && Object.keys(queryObj).length > 0) {
         const qs = new URLSearchParams();
         for (const [k, v] of Object.entries(queryObj)) {
@@ -923,24 +1398,116 @@ export default {
         if (enc) url += `?${enc}`;
       }
 
+      const bodyObj = parseRequestBody(upperMethod, body, "Request body");
       let serializedBody;
-      if (upperMethod !== "GET") {
-        const bodyObj = parseJsonObject(body, "body");
-        if (bodyObj !== undefined) {
+      if (bodyObj !== undefined) {
+        if (!hasHeaderCaseInsensitive(reqHeaders, "content-type")) {
           reqHeaders["Content-Type"] = "application/json";
-          serializedBody = JSON.stringify(bodyObj);
         }
+        serializedBody = JSON.stringify(bodyObj);
       }
 
-      const { status, headers: respHeaders, text } = await this._makeRequest({
+      const effectiveMaxBinary =
+        maxBinaryBytes !== undefined
+          ? maxBinaryBytes
+          : saveToTmp
+            ? MAX_TMP_BINARY_BYTES
+            : MAX_INLINE_BINARY_BYTES;
+
+      const {
+        status,
+        headers: respHeaders,
+        text,
+        buffer,
+        byteLength,
+        binaryTruncated,
+        isBinary,
+      } = await this._makeRequest({
         url,
         method: upperMethod,
         headers: reqHeaders,
         body: serializedBody,
+        allowBinary: true,
+        maxBinaryBytes: effectiveMaxBinary,
         fetchImpl,
       });
       const ct = respHeaders["content-type"] || "";
-      const data = ct.toLowerCase().includes("json") && text ? JSON.parse(text) : text;
+      if (isBinary) {
+        if (binaryTruncated || !buffer) {
+          return {
+            vendor: cleanVendor,
+            path: cleanPath,
+            method: upperMethod,
+            status,
+            contentType: ct,
+            requestId: respHeaders["x-request-id"] || "",
+            isBinary: true,
+            byteLength: byteLength || 0,
+            base64: null,
+            binaryTruncated: true,
+            message: saveToTmp
+              ? `Binary response exceeded the ${MAX_TMP_BINARY_BYTES}-byte /tmp download limit.`
+              : `Binary response exceeded the ${MAX_INLINE_BINARY_BYTES}-byte inline limit. Enable saveToTmp (Save Binary File to /tmp) to write larger files to /tmp.`,
+            data: "",
+          };
+        }
+        if (saveToTmp) {
+          const out = {
+            vendor: cleanVendor,
+            path: cleanPath,
+            method: upperMethod,
+            status,
+            contentType: ct,
+            requestId: respHeaders["x-request-id"] || "",
+            isBinary: true,
+            byteLength: buffer.length,
+            binaryTruncated: false,
+            data: "",
+          };
+          if (returnRawBuffer) {
+            out._rawBuffer = buffer;
+          }
+          return out;
+        }
+        if (buffer.length > MAX_INLINE_BINARY_BYTES) {
+          return {
+            vendor: cleanVendor,
+            path: cleanPath,
+            method: upperMethod,
+            status,
+            contentType: ct,
+            requestId: respHeaders["x-request-id"] || "",
+            isBinary: true,
+            byteLength: buffer.length,
+            base64: null,
+            binaryTruncated: true,
+            message: `Binary response exceeded the ${MAX_INLINE_BINARY_BYTES}-byte inline limit. Enable saveToTmp (Save Binary File to /tmp) to write larger files to /tmp.`,
+            data: "",
+          };
+        }
+        return {
+          vendor: cleanVendor,
+          path: cleanPath,
+          method: upperMethod,
+          status,
+          contentType: ct,
+          requestId: respHeaders["x-request-id"] || "",
+          isBinary: true,
+          byteLength: buffer.length,
+          base64: buffer.toString("base64"),
+          binaryTruncated: false,
+          data: "",
+        };
+      }
+
+      let data = text;
+      if (ct.toLowerCase().includes("json") && text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = text;
+        }
+      }
       return {
         vendor: cleanVendor,
         path: cleanPath,
@@ -948,6 +1515,7 @@ export default {
         status,
         contentType: ct,
         requestId: respHeaders["x-request-id"] || "",
+        isBinary: false,
         data,
       };
     },
@@ -959,6 +1527,7 @@ export default {
       waitUntil,
       htmlSelector,
       proxyConfig,
+      useOwnProxy,
       extractSpec,
       fetchImpl,
     } = {}) {
@@ -967,10 +1536,14 @@ export default {
       const cleanWait = waitUntil && String(waitUntil).trim()
         ? assertNoControlChars(String(waitUntil).trim(), "X-ApiClay-Wait-Until")
         : "";
-      const proxy = normalizeProxyConfig(
-        proxyConfig || { apiclay: "residential", country: "US", cap_bytes: 2000000 },
-      );
-      const specObj = parseJsonObject(extractSpec, "extractSpec");
+      const proxy =
+        useOwnProxy === true
+          ? ownProxyFromConnection(this.$auth)
+          : normalizeProxyConfig(
+              proxyConfig || { apiclay: "residential", country: "US", cap_bytes: 2000000 },
+              this.$auth,
+            );
+      const specObj = parseJsonObject(extractSpec, "Declarative extract spec");
       const validateTarget = (u) => {
         const rawStr = String(u || "");
         assertNoControlChars(rawStr, "Target URL");
@@ -986,7 +1559,7 @@ export default {
         const list = Array.isArray(urls)
           ? urls
           : String(urls).trim().startsWith("[")
-            ? JSON.parse(String(urls).trim())
+            ? parseJsonArray(urls, "Batch URLs")
             : String(urls).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         if (!Array.isArray(list) || list.length === 0) {
           throw new Error("Batch extraction requires a non-empty list of URLs");
@@ -1038,7 +1611,14 @@ export default {
         fetchImpl,
       });
       const ct = respHeaders["content-type"] || "";
-      const content = ct.toLowerCase().includes("json") && text ? JSON.parse(text) : text;
+      let content = text;
+      if (ct.toLowerCase().includes("json") && text) {
+        try {
+          content = JSON.parse(text);
+        } catch {
+          content = text;
+        }
+      }
       return {
         batched: false,
         url: target,
@@ -1084,9 +1664,7 @@ export default {
       proxyType,
       country,
       capBytes,
-      hostname,
-      username,
-      password,
+      useOwnProxy,
       fetchImpl,
     } = {}) {
       const hasUrl = Boolean(url && String(url).trim());
@@ -1100,7 +1678,7 @@ export default {
         const list = Array.isArray(urls)
           ? urls
           : String(urls).trim().startsWith("[")
-            ? JSON.parse(String(urls).trim())
+            ? parseJsonArray(urls, "Batch URLs")
             : String(urls).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         if (!Array.isArray(list) || list.length === 0) throw new Error("urls must be a non-empty list of URLs");
         args.urls = list.map((u) => {
@@ -1111,15 +1689,16 @@ export default {
       if (format && String(format).trim()) args.format = assertNoControlChars(String(format).trim(), "format");
       if (render && String(render).trim()) args.render = assertNoControlChars(String(render).trim(), "render");
       if (selector && String(selector).trim()) args.selector = assertNoControlChars(String(selector).trim(), "selector");
-      if (proxyType && String(proxyType).trim()) {
+      if (useOwnProxy === true) {
+        const own = ownProxyFromConnection(this.$auth);
+        args.hostname = own.hostname;
+        args.username = own.username;
+        args.password = own.password;
+      } else if (proxyType && String(proxyType).trim()) {
         args.proxy_type = assertNoControlChars(String(proxyType).trim(), "proxyType");
         if (country && String(country).trim()) args.country = assertNoControlChars(String(country).trim(), "country");
         const cap = parseOptionalInt(capBytes, "capBytes");
         if (cap !== undefined) args.cap_bytes = cap;
-      } else if (hostname && String(hostname).trim()) {
-        args.hostname = assertNoControlChars(String(hostname).trim(), "hostname");
-        args.username = username || "";
-        args.password = password || "";
       }
       const rpc = await this._mcpRpc(
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "apiclay_extract_url", arguments: args } },
@@ -1128,107 +1707,244 @@ export default {
       return this._unwrapMcpTool(rpc);
     },
     async listMonitors({ fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "GET", path: "/v1/monitors", fetchImpl });
+      return withIsoDates(await this._bridgeRequest({ method: "GET", path: "/v1/monitors", fetchImpl }));
     },
     async getMonitor({ monitorId, fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "GET", path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}`, fetchImpl });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}`,
+          fetchImpl,
+        }),
+      );
     },
     async createMonitor({ monitor, fetchImpl } = {}) {
-      const obj = parseJsonObject(monitor, "monitor");
+      const obj = parseJsonObject(monitor, "Monitor payload");
       if (!obj) throw new Error("Monitor JSON payload is required");
-      return this._bridgeRequest({ method: "POST", path: "/v1/monitors", body: obj, fetchImpl });
+      const out = { ...obj };
+      if (out.webhook && typeof out.webhook === "object" && !Array.isArray(out.webhook)) {
+        const webhook = { ...out.webhook };
+        if (webhook.url && !String(webhook.secret || "").trim()) {
+          webhook.secret = crypto.randomBytes(32).toString("hex");
+        }
+        out.webhook = webhook;
+      }
+      return withIsoDates(await this._bridgeRequest({ method: "POST", path: "/v1/monitors", body: out, fetchImpl }));
     },
-    async updateMonitor({ monitorId, monitor, fetchImpl } = {}) {
-      const obj = parseJsonObject(monitor, "monitor");
-      if (!obj) throw new Error("Monitor JSON payload is required");
-      return this._bridgeRequest({
-        method: "PUT",
-        path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}`,
-        body: obj,
-        fetchImpl,
-      });
+    async updateMonitor({ monitorId, monitor, active, fetchImpl } = {}) {
+      const id = validateBridgeId(monitorId, "monitorId");
+      const parsedActive = parseOptionalBoolean(active, "Active");
+      let settings = parseJsonObject(monitor, "Monitor payload");
+      if (!settings && parsedActive === undefined) {
+        throw new Error("Set Active (true/false) or provide a Monitor payload");
+      }
+      if (!settings) {
+        const current = await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/monitors/${encodeURIComponent(id)}`,
+          fetchImpl,
+        });
+        const mon = current?.monitor && typeof current.monitor === "object" ? current.monitor : current;
+        const {
+          monitor_id: _id,
+          state: _state,
+          created_at: _created,
+          updated_at: _updated,
+          ...present
+        } = mon || {};
+        settings = present;
+      }
+      const body = parsedActive === undefined ? settings : { ...settings, active: parsedActive };
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "PUT",
+          path: `/v1/monitors/${encodeURIComponent(id)}`,
+          body,
+          fetchImpl,
+        }),
+      );
     },
     async deleteMonitor({ monitorId, fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "DELETE", path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}`, fetchImpl });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "DELETE",
+          path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}`,
+          fetchImpl,
+        }),
+      );
     },
     async runMonitor({ monitorId, fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "POST", path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}/run`, fetchImpl });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "POST",
+          path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}/run`,
+          fetchImpl,
+        }),
+      );
     },
     async listMonitorDeliveries({ monitorId, fetchImpl } = {}) {
-      return this._bridgeRequest({
-        method: "GET",
-        path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}/deliveries`,
-        fetchImpl,
-      });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/monitors/${encodeURIComponent(validateBridgeId(monitorId, "monitorId"))}/deliveries`,
+          fetchImpl,
+        }),
+      );
     },
     async listWebsets({ fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "GET", path: "/v1/websets", fetchImpl });
+      return withIsoDates(await this._bridgeRequest({ method: "GET", path: "/v1/websets", fetchImpl }));
     },
     async createWebset({ webset, fetchImpl } = {}) {
-      const obj = parseJsonObject(webset, "webset");
+      const obj = parseJsonObject(webset, "Webset payload");
       if (!obj) throw new Error("Webset JSON payload is required");
       if (obj.rows !== undefined && (!Array.isArray(obj.rows) || obj.rows.length === 0)) {
         throw new Error("Webset rows must be a non-empty array");
       }
-      return this._bridgeRequest({ method: "POST", path: "/v1/websets", body: obj, fetchImpl });
+      return withIsoDates(await this._bridgeRequest({ method: "POST", path: "/v1/websets", body: obj, fetchImpl }));
     },
     async getWebset({ websetId, fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "GET", path: `/v1/websets/${encodeURIComponent(validateBridgeId(websetId, "websetId"))}`, fetchImpl });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/websets/${encodeURIComponent(validateBridgeId(websetId, "websetId"))}`,
+          fetchImpl,
+        }),
+      );
     },
     async getWebsetRows({ websetId, offset, limit, fetchImpl } = {}) {
       const off = parseOptionalInt(offset, "offset");
       const lim = parseOptionalInt(limit, "limit");
-      return this._bridgeRequest({
-        method: "GET",
-        path: `/v1/websets/${encodeURIComponent(validateBridgeId(websetId, "websetId"))}/rows`,
-        query: { offset: off, limit: lim },
-        fetchImpl,
-      });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/websets/${encodeURIComponent(validateBridgeId(websetId, "websetId"))}/rows`,
+          query: { offset: off, limit: lim },
+          fetchImpl,
+        }),
+      );
     },
     async exportWebset({ websetId, format = "jsonl", fetchImpl } = {}) {
       const fmt = validateUrlSegment(String(format || "jsonl").trim().toLowerCase(), "format");
-      return this._bridgeRequest({
-        method: "GET",
-        path: `/v1/websets/${encodeURIComponent(validateBridgeId(websetId, "websetId"))}/export.${encodeURIComponent(fmt)}`,
-        fetchImpl,
-      });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/websets/${encodeURIComponent(validateBridgeId(websetId, "websetId"))}/export.${encodeURIComponent(fmt)}`,
+          fetchImpl,
+        }),
+      );
     },
-    async controlWebset({ websetId, action, fetchImpl } = {}) {
+    async controlWebset({ websetId, action, maxCostCredits, fetchImpl } = {}) {
       const id = validateBridgeId(websetId, "websetId");
       const act = validateUrlSegment(String(action || "").trim().toLowerCase(), "action");
-      if (act === "delete") return this._bridgeRequest({ method: "DELETE", path: `/v1/websets/${encodeURIComponent(id)}`, fetchImpl });
-      return this._bridgeRequest({ method: "POST", path: `/v1/websets/${encodeURIComponent(id)}/${encodeURIComponent(act)}`, fetchImpl });
+      if (act === "delete") {
+        return withIsoDates(
+          await this._bridgeRequest({ method: "DELETE", path: `/v1/websets/${encodeURIComponent(id)}`, fetchImpl }),
+        );
+      }
+      let body;
+      if (act === "resume") {
+        const maxCost = parseOptionalNumber(maxCostCredits, "maxCostCredits");
+        if (maxCost !== undefined) {
+          if (maxCost <= 0) {
+            throw new Error("maxCostCredits must be a number greater than 0");
+          }
+          body = { max_cost_credits: maxCost };
+        }
+      }
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "POST",
+          path: `/v1/websets/${encodeURIComponent(id)}/${encodeURIComponent(act)}`,
+          body,
+          fetchImpl,
+        }),
+      );
     },
-    async getAccountStatus({ tz, includeAnalytics, fetchImpl } = {}) {
-      return this._bridgeRequest({
-        method: "GET",
-        path: "/v1/account/status",
-        query: { tz, include_analytics: includeAnalytics ? "true" : undefined },
-        fetchImpl,
-      });
+    async getAsyncRun({ runId, fetchImpl } = {}) {
+      const id = validateBridgeId(runId, "runId");
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: `/v1/api/apiclay/runs/${encodeURIComponent(id)}`,
+          fetchImpl,
+        }),
+      );
+    },
+    async cancelAsyncRun({ runId, onlyApproving, fetchImpl } = {}) {
+      const id = validateBridgeId(runId, "runId");
+      const onlyApp = parseOptionalBoolean(onlyApproving, "onlyApproving");
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "DELETE",
+          path: `/v1/api/apiclay/runs/${encodeURIComponent(id)}`,
+          query: onlyApp === true ? { only_approving: "true" } : undefined,
+          fetchImpl,
+        }),
+      );
+    },
+    async approveAsyncRun({ runId, inputs, fetchImpl } = {}) {
+      const id = validateBridgeId(runId, "runId");
+      const bodyObj = parseJsonObject(inputs, "Approval inputs");
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "POST",
+          path: `/v1/api/apiclay/runs/${encodeURIComponent(id)}/approve`,
+          body: bodyObj,
+          fetchImpl,
+        }),
+      );
+    },
+    async getAccountStatus({ tz, days, startDate, includeAnalytics, fetchImpl } = {}) {
+      const numDays = parseOptionalInt(days, "Number of days") ?? MAX_ACCOUNT_STATUS_DAYS;
+      if (numDays < 1 || numDays > MAX_ACCOUNT_STATUS_DAYS) {
+        throw new Error(`Number of days must be from 1 to ${MAX_ACCOUNT_STATUS_DAYS}`);
+      }
+      let cleanStart;
+      if (startDate !== undefined && String(startDate).trim() !== "") {
+        const match = /^(\d{4}-\d{2}-\d{2})(?:$|[T ])/.exec(String(startDate).trim());
+        if (!match) {
+          throw new Error("Start date must use YYYY-MM-DD format, such as 2026-12-01");
+        }
+        cleanStart = match[1];
+      }
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: "/v1/account/status",
+          query: {
+            tz: tz && String(tz).trim() ? String(tz).trim() : undefined,
+            days: numDays,
+            start_date: cleanStart,
+            include_analytics: includeAnalytics ? "true" : undefined,
+          },
+          fetchImpl,
+        }),
+      );
     },
     async getPricingCatalog({ fetchImpl } = {}) {
       return this._bridgeRequest({ method: "GET", path: "/v1/pricing/catalog", fetchImpl });
     },
     async listAutomations({ fetchImpl } = {}) {
-      return this._bridgeRequest({ method: "GET", path: "/v1/automations", fetchImpl });
+      return withIsoDates(await this._bridgeRequest({ method: "GET", path: "/v1/automations", fetchImpl }));
     },
     async createAutomation({ automation, fetchImpl } = {}) {
-      const obj = parseJsonObject(automation, "automation");
+      const obj = parseJsonObject(automation, "Automation payload");
       if (!obj) throw new Error("Automation JSON payload is required");
-      return this._bridgeRequest({ method: "POST", path: "/v1/automations", body: obj, fetchImpl });
+      return withIsoDates(await this._bridgeRequest({ method: "POST", path: "/v1/automations", body: obj, fetchImpl }));
     },
     async listAutomationRuns({ automationId, limit, fetchImpl } = {}) {
       const lim = parseOptionalInt(limit, "limit");
-      return this._bridgeRequest({
-        method: "GET",
-        path: "/v1/automations/runs",
-        query: {
-          automation_id: automationId ? validateBridgeId(automationId, "automationId") : undefined,
-          limit: lim,
-        },
-        fetchImpl,
-      });
+      return withIsoDates(
+        await this._bridgeRequest({
+          method: "GET",
+          path: "/v1/automations/runs",
+          query: {
+            automation_id: automationId ? validateBridgeId(automationId, "automationId") : undefined,
+            limit: lim,
+          },
+          fetchImpl,
+        }),
+      );
     },
     async importSpec({ content, kind = "auto", fetchImpl } = {}) {
       const text = String(content || "").trim();
@@ -1241,12 +1957,18 @@ export default {
       });
     },
     async createApi({ apiPayload, fetchImpl } = {}) {
-      return this._bridgeRequest({
+      const payload = validateApiCreatePayload(apiPayload);
+      const data = await this._bridgeRequest({
         method: "POST",
         path: "/v1/apis",
-        body: validateApiCreatePayload(apiPayload),
+        body: payload,
         fetchImpl,
       });
+      return {
+        status: payload.status,
+        is_active: payload.is_active,
+        ...data,
+      };
     },
     signMonitorPayload,
     verifyMonitorWebhook,

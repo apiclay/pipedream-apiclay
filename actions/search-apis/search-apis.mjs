@@ -2,9 +2,10 @@ import apiclay from "../../apiclay.app.mjs";
 
 export default {
   key: "apiclay-search-apis",
-  name: "Search ApiClay APIs",
-  description: "Search the ApiClay marketplace via MCP (apiclay_search_apis). Free; calls no billable route. [See the documentation](https://apiclay.com/llms.txt)",
-  version: "0.0.1",
+  name: "Search APIs",
+  description:
+    "Search the marketplace catalog for APIs by keyword, category, or datasource type. Free. [See the documentation](https://apiclay.com/llms.txt)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,
@@ -39,7 +40,7 @@ export default {
       limit: this.limit,
     });
     const count = Array.isArray(response?.results) ? response.results.length : 0;
-    $.export("$summary", `Found ${count} ApiClay API${count === 1 ? "" : "s"}`);
+    $.export("$summary", `Found ${count} API${count === 1 ? "" : "s"}`);
     return response;
   },
 };

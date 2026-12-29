@@ -4,8 +4,8 @@ export default {
   key: "apiclay-update-client-app",
   name: "Update Client App",
   description:
-    "Pause or resume an ApiClay Client App, remove routes or origins, or update localhost and spend alert limits via MCP (free). [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
-  version: "0.0.1",
+    "Pause or resume a client app, remove routes or origins, or update localhost and spend alert limits. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,
@@ -15,7 +15,7 @@ export default {
     paused: {
       type: "boolean",
       label: "Paused",
-      description: "Set true to stop all calls for this Client App, or false to resume.",
+      description: "Set true to stop all calls for this client app, or false to resume.",
       optional: true,
     },
     localCallsPerHour: {

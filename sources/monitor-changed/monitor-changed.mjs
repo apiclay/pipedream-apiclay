@@ -1,11 +1,24 @@
-import apiclay, { WEBHOOK_EVENT, normalizeRoutePath, validateVendor } from "../../apiclay.app.mjs";
+import crypto from "node:crypto";
+import apiclay, {
+  WEBHOOK_EVENT,
+  isoTime,
+  normalizeRoutePath,
+  parseEntries,
+  parseRequestBody,
+  parseTextPairs,
+  sanitizeCustomHeaders,
+  validateHttpMethod,
+  validateVendor,
+} from "../../apiclay.app.mjs";
+
+const FIXED_TOLERANCE_SECONDS = 300;
 
 export default {
   key: "apiclay-monitor-changed",
-  name: "New Monitor Change (Instant)",
+  name: "New Scheduled Monitor Change (Instant)",
   description:
-    "Emit new events instantly when an ApiClay Scheduled Monitor fires a signed monitor.changed webhook. Automatically registers (POST /v1/monitors) on activate and deletes (DELETE /v1/monitors/<id>) on deactivate, with timing-safe HMAC-SHA256 verification against X-ApiClay-Signature-256. [See the documentation](https://apiclay.com/llms.txt)",
-  version: "0.0.2",
+    "Emit new events instantly when a watched API or webpage changes. Automatically registers a scheduled monitor with a generated signing secret on activate, verifies signatures, and removes the monitor on deactivate. [See the documentation](https://apiclay.com/llms.txt)",
+  version: "0.0.3",
   type: "source",
   dedupe: "unique",
   props: {
@@ -17,24 +30,25 @@ export default {
     },
     autoManageMonitor: {
       type: "boolean",
-      label: "Auto-Manage Monitor via /v1/monitors",
-      description: "Automatically create the monitor on activate and delete it on deactivate.",
+      label: "Auto-Manage Monitor",
+      description: "Automatically create the scheduled monitor with a generated signing secret on activate and delete it on deactivate.",
       default: true,
       optional: true,
+      reloadProps: true,
     },
     monitorName: {
       type: "string",
       label: "Monitor Name",
-      default: "Pipedream ApiClay Monitor",
+      default: "Pipedream Monitor",
       optional: true,
     },
     vendor: {
-      type: "string",
+      propDefinition: [apiclay, "vendor"],
       label: "Target Vendor Username",
       optional: true,
     },
     path: {
-      type: "string",
+      propDefinition: [apiclay, "path", (c) => ({ vendor: c.vendor })],
       label: "Target Route Path",
       optional: true,
     },
@@ -45,58 +59,106 @@ export default {
       default: "GET",
       optional: true,
     },
+    query: {
+      type: "object",
+      label: "Target Query Parameters",
+      description: "Optional key-value query parameters sent when checking the route.",
+      optional: true,
+    },
+    body: {
+      type: "object",
+      label: "Target Request Body",
+      description: "JSON request body for POST requests only. Leave empty for GET.",
+      optional: true,
+    },
+    headers: {
+      type: "object",
+      label: "Target Request Headers",
+      description: "Optional public headers required by the target route.",
+      optional: true,
+    },
     intervalSeconds: {
       type: "integer",
-      label: "Check Interval (Seconds, 300-604800)",
+      label: "Check Interval (Seconds)",
+      description: "Polling interval between 300 (5 minutes) and 604800 (7 days).",
       default: 3600,
       optional: true,
     },
-    webhookSecret: {
+    diffMode: {
       type: "string",
-      label: "Monitor Webhook Secret",
-      description:
-        "Signing secret (8-256 chars) registered on the ApiClay Scheduled Monitor and verified against `X-ApiClay-Signature-256`.",
-      secret: true,
-    },
-    toleranceSeconds: {
-      type: "integer",
-      label: "Timestamp Tolerance (Seconds)",
-      description: "Reject deliveries whose X-ApiClay-Timestamp differs by more than this many seconds (0 disables replay check).",
-      default: 300,
+      label: "Diff Mode",
+      description: "Use sha256 to detect any change, or jsonpath to watch only selected fields.",
+      options: ["sha256", "jsonpath"],
+      default: "sha256",
       optional: true,
     },
-    expectedEvent: {
-      type: "string",
-      label: "Expected Event",
-      default: WEBHOOK_EVENT,
+    diffPaths: {
+      type: "string[]",
+      label: "JSONPath Fields",
+      description: "Fields to watch when Diff Mode is jsonpath, for example `data.items[0].price`.",
       optional: true,
     },
+  },
+  async additionalProps() {
+    if (this.autoManageMonitor === false) {
+      return {
+        manualWebhookSecret: {
+          type: "string",
+          label: "Manual Monitor Secret",
+          description:
+            "Signing secret from a monitor created outside Pipedream. Leave Auto-Manage Monitor enabled to generate a secret automatically.",
+          secret: true,
+          optional: true,
+        },
+      };
+    }
+    return {};
   },
   hooks: {
     async activate() {
       if (this.autoManageMonitor === false) return;
-      if (!this.vendor || !this.path) return;
+      if (!this.vendor || !String(this.vendor).trim() || !this.path || !String(this.path).trim()) {
+        throw new Error(
+          "Target Vendor Username and Target Route Path are required when Auto-Manage Monitor is enabled. Provide both fields, or disable Auto-Manage Monitor for manual webhook setup.",
+        );
+      }
       const cleanVendor = validateVendor(this.vendor);
       const cleanPath = normalizeRoutePath(this.path);
+      const upperMethod = validateHttpMethod(this.method || "GET");
+
+      const target = {
+        vendor: cleanVendor,
+        path: cleanPath,
+        method: upperMethod,
+      };
+      const queryObj = parseTextPairs(this.query, "Target Query Parameters");
+      if (queryObj) target.query = queryObj;
+      const bodyObj = parseRequestBody(upperMethod, this.body, "Target Request Body");
+      if (bodyObj) target.body = bodyObj;
+      const headerObj = sanitizeCustomHeaders(parseTextPairs(this.headers, "Target Request Headers"));
+      if (Object.keys(headerObj).length > 0) target.headers = headerObj;
+
+      const diff = { mode: String(this.diffMode || "sha256").trim() };
+      const diffPaths = parseEntries(this.diffPaths, "JSONPath Fields");
+      if (diffPaths) diff.paths = diffPaths;
+
+      const secret = crypto.randomBytes(32).toString("hex");
       const created = await this.apiclay.createMonitor({
         monitor: {
           name: String(this.monitorName || `Pipedream ${cleanVendor}/${cleanPath}`).slice(0, 80),
-          target: {
-            vendor: cleanVendor,
-            path: cleanPath,
-            method: this.method || "GET",
-          },
+          target,
           schedule: {
             interval_seconds: this.intervalSeconds ?? 3600,
           },
-          diff: { mode: "sha256" },
+          diff,
           webhook: {
             url: this.http.endpoint,
-            secret: this.webhookSecret,
+            secret,
           },
           active: true,
         },
       });
+      this.db.set("webhookSecret", secret);
       const monitorId = created?.monitor_id || created?.monitor?.monitor_id;
       if (monitorId) {
         this.db.set("monitorId", monitorId);
@@ -105,13 +167,15 @@ export default {
     async deactivate() {
       if (this.autoManageMonitor === false) return;
       const monitorId = this.db.get("monitorId");
-      if (!monitorId) return;
-      try {
-        await this.apiclay.deleteMonitor({ monitorId });
-      } catch (err) {
-        if (!err || err.status !== 404) throw err;
+      if (monitorId) {
+        try {
+          await this.apiclay.deleteMonitor({ monitorId });
+        } catch (err) {
+          if (!err || err.status !== 404) throw err;
+        }
+        this.db.set("monitorId", null);
       }
-      this.db.set("monitorId", null);
+      this.db.set("webhookSecret", null);
     },
   },
   async run(event) {
@@ -122,12 +186,18 @@ export default {
           ? event.body
           : JSON.stringify(event.body ?? {});
 
+    const storedSecret = this.db.get("webhookSecret");
+    const secret =
+      this.autoManageMonitor === false
+        ? String(this.manualWebhookSecret || storedSecret || "")
+        : String(storedSecret || "");
+
     const verification = this.apiclay.verifyMonitorWebhook({
-      secret: this.webhookSecret,
+      secret,
       headers: event.headers || {},
       rawBody,
-      toleranceSeconds: this.toleranceSeconds ?? 300,
-      expectedEvent: this.expectedEvent ?? WEBHOOK_EVENT,
+      toleranceSeconds: FIXED_TOLERANCE_SECONDS,
+      expectedEvent: WEBHOOK_EVENT,
     });
 
     if (!verification.valid) {
@@ -171,16 +241,17 @@ export default {
     this.$emit(
       {
         ...payload,
+        changed_at: payload.changed_at !== undefined ? isoTime(payload.changed_at) : undefined,
         _apiclay: {
           verified: true,
           event: verification.event,
           deliveryId: verification.deliveryId,
-          timestamp: verification.timestamp,
+          timestamp: isoTime(verification.timestamp),
         },
       },
       {
         id,
-        summary: `${payload.name || payload.vendor || "ApiClay Monitor"} changed (${payload.vendor || ""}/${payload.path || ""})`,
+        summary: `${payload.name || payload.vendor || "Scheduled Monitor"} changed (${payload.vendor || ""}/${payload.path || ""})`,
         ts: (verification.timestamp || Math.floor(Date.now() / 1000)) * 1000,
       },
     );

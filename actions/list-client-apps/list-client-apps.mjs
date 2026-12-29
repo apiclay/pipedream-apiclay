@@ -4,8 +4,8 @@ export default {
   key: "apiclay-list-client-apps",
   name: "List Client Apps",
   description:
-    "List your ApiClay Client Apps or inspect one Client App with daily usage and SDK snippets via MCP (free). [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
-  version: "0.0.1",
+    "List client apps or inspect one client app with daily usage and SDK snippets. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
+  version: "0.0.2",
   type: "action",
   props: {
     apiclay,
@@ -29,7 +29,7 @@ export default {
       $.export("$summary", `Loaded Client App ${this.appId}`);
     } else {
       const count = Array.isArray(response?.apps) ? response.apps.length : 0;
-      $.export("$summary", `Listed ${count} ApiClay Client App${count === 1 ? "" : "s"}`);
+      $.export("$summary", `Listed ${count} Client App${count === 1 ? "" : "s"}`);
     }
     return response;
   },
