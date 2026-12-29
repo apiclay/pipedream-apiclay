@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build & package outputs
+dist/
+build/
+coverage/
+*.tgz
+
+# Local secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
