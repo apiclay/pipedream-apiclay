@@ -19,6 +19,11 @@ export default {
   description:
     "Emit new events instantly when a watched API or webpage changes. Automatically registers a scheduled monitor with a generated signing secret on activate, verifies signatures, and removes the monitor on deactivate. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.3",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "source",
   dedupe: "unique",
   props: {

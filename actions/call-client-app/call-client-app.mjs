@@ -6,6 +6,11 @@ export default {
   description:
     "Test-call an allowed vendor route as a client app with its permission group and limits enforced. Uses credits. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: true,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

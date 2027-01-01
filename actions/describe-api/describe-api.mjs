@@ -6,6 +6,11 @@ export default {
   description:
     "Inspect a vendor API's routes, inputs, pricing, and examples. Free. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: true,
+  },
   type: "action",
   props: {
     apiclay,

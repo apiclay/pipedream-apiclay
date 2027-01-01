@@ -6,6 +6,11 @@ export default {
   description:
     "Pause or resume a client app, remove routes or origins, or update localhost and spend alert limits. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: true,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

@@ -4,8 +4,13 @@ export default {
   key: "apiclay-get-account-status",
   name: "Get Account Credit Status",
   description:
-    "Fetch live credit balance, 30-day totals, and daily spend for up to 7 days. Response includes timezone (not tz). Free. [See the documentation](https://apiclay.com/llms.txt)",
+    "Fetch live credit balance, daily spend, and totals for up to 7 days. Response includes timezone (not tz). Free. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: true,
+  },
   type: "action",
   props: {
     apiclay,

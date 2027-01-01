@@ -6,6 +6,11 @@ export default {
   description:
     "Search the marketplace catalog for APIs by keyword, category, or datasource type. Free. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: true,
+  },
   type: "action",
   props: {
     apiclay,

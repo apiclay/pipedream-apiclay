@@ -412,6 +412,83 @@ export function parseRequestBody(method, value, fieldName = "Request body") {
   );
 }
 
+// Pipedream object fields hold every value as text, so JSON written in a value arrives as a string.
+export function parseJsonValues(obj, fieldName) {
+  if (!obj) return obj;
+  return Object.fromEntries(
+    Object.entries(obj).map(([key, value]) => {
+      const text = typeof value === "string" && key !== "name" ? value.trim() : "";
+      if (text === "true" || text === "false") return [key, text === "true"];
+      return [key, /^[[{]/.test(text) ? parseJsonValue(text, `${fieldName}: ${key}`) : value];
+    }),
+  );
+}
+
+// A filled payload is used alone, so setups made before the separate fields keep working.
+function filledJsonObject(value, fieldName) {
+  const obj = parseJsonObject(value, fieldName);
+  return obj && Object.keys(obj).length > 0 ? obj : undefined;
+}
+
+export function monitorPayloadFromFields(payload, fields = {}) {
+  const own = filledJsonObject(payload, "Monitor payload");
+  if (own) return own;
+  const required = (value, label) => {
+    const text = String(value ?? "").trim();
+    if (!text) throw new Error(`Fill in "${label}", or use the Monitor Payload field.`);
+    return text;
+  };
+  const name = required(fields.name, "Monitor Name");
+  const method = validateHttpMethod(fields.method || "GET");
+  const target = {
+    vendor: validateVendor(required(fields.vendor, "Vendor Username")),
+    path: normalizeRoutePath(required(fields.path, "Route Path")),
+    method,
+  };
+  const query = parseTextPairs(fields.query, "Query Parameters");
+  if (query) target.query = query;
+  const body = parseRequestBody(method, fields.body, "Request Body (JSON)");
+  if (body) target.body = body;
+  const diff = { mode: String(fields.diffMode || "sha256") };
+  const paths = diff.mode === "jsonpath" ? parseEntries(fields.diffPaths, "JSONPath Fields") : undefined;
+  if (paths) diff.paths = paths;
+  return {
+    name,
+    target,
+    schedule: { interval_seconds: parseOptionalInt(fields.intervalSeconds, "Check Interval (Seconds)") ?? 3600 },
+    diff,
+    webhook: { url: required(fields.webhookUrl, "Webhook URL") },
+    active: parseOptionalBoolean(fields.active, "Start Active") ?? true,
+  };
+}
+
+export function websetPayloadFromFields(payload, fields = {}) {
+  const own = filledJsonObject(payload, "Webset payload");
+  if (own) return own;
+  const name = String(fields.name ?? "").trim();
+  if (!name) throw new Error('Fill in "Webset Name", or use the Webset Payload field.');
+  const rows = parseJsonArray(fields.rows, "Rows (JSON Array)");
+  if (!rows || rows.length === 0) {
+    throw new Error('Fill in "Rows (JSON Array)", or use the Webset Payload field.');
+  }
+  const kind = String(fields.kind || "route");
+  const out = { name, kind, rows };
+  if (kind === "extract") {
+    const extract = parseJsonObject(fields.extract, "Extract Options (JSON)");
+    if (extract) out.extract = extract;
+  } else {
+    const target = parseJsonObject(fields.target, "Route Target (JSON)");
+    if (target) out.target = target;
+    const mapping = parseJsonArray(fields.mapping, "Column Mapping (JSON Array)");
+    if (mapping) out.mapping = mapping;
+  }
+  const concurrency = parseOptionalInt(fields.concurrency, "Concurrency");
+  if (concurrency !== undefined) out.concurrency = concurrency;
+  const maxCost = parseOptionalNumber(fields.maxCostCredits, "Max Cost Credits");
+  if (maxCost !== undefined) out.max_cost_credits = maxCost;
+  return out;
+}
+
 export function isoTime(seconds) {
   if (typeof seconds === "string" && /^\d{4}-\d{2}-\d{2}T/.test(seconds)) {
     return seconds;
@@ -1022,7 +1099,9 @@ export default {
         }
 
         const ownCode =
-          typeof parsed.code === "string" && parsed.code === parsed.error ? parsed.code : undefined;
+          typeof parsed.code === "string" && parsed.code && parsed.code === parsed.error
+            ? parsed.code
+            : undefined;
         let pathname = String(url || "");
         try {
           pathname = new URL(pathname).pathname;
@@ -1030,7 +1109,8 @@ export default {
           pathname = pathname.split("?")[0];
         }
         const lowerPath = pathname.toLowerCase();
-        const calledApi = lowerPath.includes("/v1/api/") && !lowerPath.includes("/v1/api/apiclay/");
+        const calledApi =
+          lowerPath.includes("/v1/api/") && !lowerPath.includes("/v1/api/apiclay/runs/");
         const fallbackCode = parsed?.code || parsed?.error?.code || "";
         const detail = String(
           parsed?.message ||
@@ -1051,7 +1131,7 @@ export default {
         } else if (resp.status === 401 || resp.status === 402) {
           message = `The API you called answered with HTTP ${resp.status}: ${detail.slice(0, 500)} (This comes from that API, not from your ApiClay account.)`;
           errCode = "CALLED_API_ERROR";
-        } else if (resp.status === 403 && ownCode) {
+        } else if (resp.status === 403 && ownCode && ownCode !== "SOURCE_UNAVAILABLE") {
           const suffix = detail && detail !== ownCode ? `: ${detail.slice(0, 500)}` : "";
           message = `ApiClay rejected this request (HTTP 403 ${ownCode})${suffix}`;
           errCode = ownCode;
@@ -1059,17 +1139,16 @@ export default {
           message = `The API you called answered with HTTP 403: ${detail.slice(0, 500)} (This comes from that API, not from your ApiClay account.)`;
           errCode = "CALLED_API_ERROR";
         } else if (
-          (resp.status === 429 && !calledApi) ||
-          ownCode === "RATE_LIMIT_REACHED" ||
-          ownCode === "POLICY_LIMIT_EXCEEDED"
+          resp.status === 429 &&
+          (!calledApi || ownCode === "RATE_LIMIT_REACHED" || ownCode === "POLICY_LIMIT_EXCEEDED")
         ) {
           if (ownCode === "POLICY_LIMIT_EXCEEDED") {
             const suffix = detail && detail !== ownCode ? `: ${detail.slice(0, 500)}` : ". Retry shortly.";
-            message = `ApiClay rate or policy limit reached (HTTP ${resp.status} POLICY_LIMIT_EXCEEDED)${suffix}`;
+            message = `ApiClay rate or policy limit reached (HTTP 429 POLICY_LIMIT_EXCEEDED)${suffix}`;
             errCode = "POLICY_LIMIT_EXCEEDED";
           } else {
             const suffix = detail && detail !== ownCode ? `: ${detail.slice(0, 500)}` : ". Retry shortly.";
-            message = `ApiClay rate limit reached (HTTP ${resp.status})${suffix}`;
+            message = `ApiClay rate limit reached (HTTP 429)${suffix}`;
             errCode = ownCode || "RATE_LIMIT_REACHED";
           }
         } else if (resp.status === 429) {
@@ -1719,7 +1798,7 @@ export default {
       );
     },
     async createMonitor({ monitor, fetchImpl } = {}) {
-      const obj = parseJsonObject(monitor, "Monitor payload");
+      const obj = parseJsonValues(parseJsonObject(monitor, "Monitor payload"), "Monitor payload");
       if (!obj) throw new Error("Monitor JSON payload is required");
       const out = { ...obj };
       if (out.webhook && typeof out.webhook === "object" && !Array.isArray(out.webhook)) {
@@ -1734,7 +1813,7 @@ export default {
     async updateMonitor({ monitorId, monitor, active, fetchImpl } = {}) {
       const id = validateBridgeId(monitorId, "monitorId");
       const parsedActive = parseOptionalBoolean(active, "Active");
-      let settings = parseJsonObject(monitor, "Monitor payload");
+      let settings = parseJsonValues(parseJsonObject(monitor, "Monitor payload"), "Monitor payload");
       if (!settings && parsedActive === undefined) {
         throw new Error("Set Active (true/false) or provide a Monitor payload");
       }
@@ -1795,11 +1874,15 @@ export default {
       return withIsoDates(await this._bridgeRequest({ method: "GET", path: "/v1/websets", fetchImpl }));
     },
     async createWebset({ webset, fetchImpl } = {}) {
-      const obj = parseJsonObject(webset, "Webset payload");
+      const obj = parseJsonValues(parseJsonObject(webset, "Webset payload"), "Webset payload");
       if (!obj) throw new Error("Webset JSON payload is required");
       if (obj.rows !== undefined && (!Array.isArray(obj.rows) || obj.rows.length === 0)) {
         throw new Error("Webset rows must be a non-empty array");
       }
+      const concurrency = parseOptionalInt(obj.concurrency, "concurrency");
+      if (concurrency !== undefined) obj.concurrency = concurrency;
+      const maxCost = parseOptionalNumber(obj.max_cost_credits, "max_cost_credits");
+      if (maxCost !== undefined) obj.max_cost_credits = maxCost;
       return withIsoDates(await this._bridgeRequest({ method: "POST", path: "/v1/websets", body: obj, fetchImpl }));
     },
     async getWebset({ websetId, fetchImpl } = {}) {

@@ -6,6 +6,11 @@ export default {
   description:
     "Create a live public web, iOS, or Android client app with allowed routes and SDK snippets. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

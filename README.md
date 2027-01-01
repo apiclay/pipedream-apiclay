@@ -1,12 +1,12 @@
-# ApiClay for Pipedream: 1,500+ APIs, Web Extraction, Websets and Signed Webhook Source
+# ApiClay for Pipedream: REST APIs, Web Extraction, Websets and Signed Webhook Source
 
-Connect Pipedream workflows to 1,500+ REST APIs, extract live webpages, run bulk Websets, and trigger on auto-managed signed webhooks with one key.
+Connect Pipedream workflows to REST APIs, extract live webpages, run bulk Websets, and trigger on auto-managed signed webhooks with one key.
 
 ## Why Use ApiClay with Pipedream
 
 Pipedream developers often connect multiple external APIs, scrape JS-rendered webpages, and react to upstream changes inside one workflow. With `@pipedream/apiclay`, a single `apiclay_*` account provides 18 pre-built actions and an instant webhook source backed by ApiClay's `/v1/api/*`, `/v1/mcp`, and `/v1/` REST API endpoints.
 
-- **One key, 1,500+ APIs**: Search the catalog, inspect route parameters, pick vendor routes dynamically, and invoke any route with unified billing and automatic refunds on failed calls.
+- **One key, many APIs**: Search the catalog, inspect route parameters, pick vendor routes dynamically, and invoke any route with unified billing and automatic refunds on failed calls.
 - **Binary and file responses**: Screenshots, PDFs, images, and other binary upstream responses preserve exact bytes with bounded streaming reads, a 2 MiB inline Base64 cap (`isBinary`, `base64`, `byteLength`, `binaryTruncated`), and direct `/tmp` writing via `saveToTmp` (which omits inline `base64` to stay within step export size limits).
 - **Built-in webpage extraction**: Convert dynamic SPAs into Markdown, Page JSON, DOM JSON, semantic trees, visible text, or links via `apiclay-extract-url` (single or 20-URL batch) or `apiclay-extract-url-mcp`.
 - **Account-level own proxy support**: Optional custom proxy credentials live on the connected ApiClay account (`$auth.proxy_hostname`, `$auth.proxy_username`, `$auth.proxy_password`) and are enabled per step via `Use My Own Proxy`, keeping passwords out of workflow step forms.

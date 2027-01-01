@@ -6,6 +6,11 @@ export default {
   description:
     "Add allowed API routes or https:// web origins to an existing client app. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

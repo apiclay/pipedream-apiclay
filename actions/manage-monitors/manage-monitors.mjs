@@ -1,4 +1,4 @@
-import apiclay from "../../apiclay.app.mjs";
+import apiclay, { monitorPayloadFromFields } from "../../apiclay.app.mjs";
 
 export default {
   key: "apiclay-manage-monitors",
@@ -6,6 +6,11 @@ export default {
   description:
     "List, inspect, create, update, pause or resume, delete, run now, or view deliveries for scheduled monitors. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: true,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,
@@ -59,13 +64,80 @@ export default {
         optional: true,
       };
     }
+    if (this.action === "create") {
+      props.monitorName = { type: "string", label: "Monitor Name", optional: true };
+      props.vendor = {
+        type: "string",
+        label: "Vendor Username",
+        description: "The API to watch, as shown by Search APIs.",
+        optional: true,
+      };
+      props.path = {
+        type: "string",
+        label: "Route Path",
+        description: "The route to check, for example `pricing`. Describe API shows the paths.",
+        optional: true,
+      };
+      props.webhookUrl = {
+        type: "string",
+        label: "Webhook URL",
+        description:
+          "ApiClay sends a signed message here when something changes. A signing secret is made for you; to check signatures, set your own secret in the ApiClay dashboard.",
+        optional: true,
+      };
+      props.intervalSeconds = {
+        type: "integer",
+        label: "Check Interval (Seconds)",
+        description: "From 300 (5 minutes) to 604800 (7 days).",
+        default: 3600,
+        optional: true,
+      };
+      props.method = {
+        type: "string",
+        label: "HTTP Method",
+        options: ["GET", "POST"],
+        default: "GET",
+        optional: true,
+      };
+      props.query = { type: "object", label: "Query Parameters", optional: true };
+      props.body = {
+        type: "string",
+        label: "Request Body (JSON)",
+        description: 'Only for POST, for example `{"currency":"usd"}`.',
+        optional: true,
+      };
+      props.diffMode = {
+        type: "string",
+        label: "Diff Mode",
+        description: "Use sha256 to detect any change, or jsonpath to watch only selected fields.",
+        options: ["sha256", "jsonpath"],
+        default: "sha256",
+        optional: true,
+      };
+      props.diffPaths = {
+        type: "string[]",
+        label: "JSONPath Fields",
+        description: "Fields to watch when Diff Mode is jsonpath, for example `data.items[0].price`.",
+        optional: true,
+      };
+      props.startActive = {
+        type: "boolean",
+        label: "Start Active",
+        description: "Turn off to create the monitor paused.",
+        default: true,
+        optional: true,
+      };
+    }
     if (this.action === "create" || this.action === "update") {
       props.monitor = {
         type: "object",
         label: "Monitor Payload",
         description:
-          'Example: `{"name":"Prices","target":{"vendor":"acme-data","path":"pricing","method":"GET"},"schedule":{"interval_seconds":3600},"diff":{"mode":"sha256"},"webhook":{"url":"YOUR_WEBHOOK_ADDRESS"},"active":true}`. On create, a 32-byte signing secret is generated automatically if `webhook.url` lacks `secret`. On update, full payloads replace all settings; quick Active pause/resume strips read-only fields automatically.',
-        optional: this.action === "update",
+          (this.action === "create"
+            ? "Advanced. If you fill in this field, only this field is used and the separate fields above are ignored. "
+            : "") +
+          'A value may be JSON text. Example: `{"name":"Prices","target":{"vendor":"acme-data","path":"pricing","method":"GET"},"schedule":{"interval_seconds":3600},"diff":{"mode":"sha256"},"webhook":{"url":"YOUR_WEBHOOK_ADDRESS"},"active":true}`. On create, a 32-byte signing secret is generated automatically if `webhook.url` lacks `secret`. On update, full payloads replace all settings; quick Active pause/resume strips read-only fields automatically.',
+        optional: true,
       };
     }
     return props;
@@ -80,7 +152,21 @@ export default {
         res = await this.apiclay.getMonitor({ monitorId: this.monitorId });
         break;
       case "create":
-        res = await this.apiclay.createMonitor({ monitor: this.monitor });
+        res = await this.apiclay.createMonitor({
+          monitor: monitorPayloadFromFields(this.monitor, {
+            name: this.monitorName,
+            vendor: this.vendor,
+            path: this.path,
+            webhookUrl: this.webhookUrl,
+            intervalSeconds: this.intervalSeconds,
+            method: this.method,
+            query: this.query,
+            body: this.body,
+            diffMode: this.diffMode,
+            diffPaths: this.diffPaths,
+            active: this.startActive,
+          }),
+        });
         break;
       case "update":
         res = await this.apiclay.updateMonitor({

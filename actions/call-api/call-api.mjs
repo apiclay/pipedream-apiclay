@@ -9,6 +9,11 @@ export default {
   description:
     "Call any route of any API in the marketplace with unified billing and automatic refunds on failed calls. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: true,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

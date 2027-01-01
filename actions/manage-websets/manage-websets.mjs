@@ -1,4 +1,4 @@
-import apiclay from "../../apiclay.app.mjs";
+import apiclay, { websetPayloadFromFields } from "../../apiclay.app.mjs";
 
 export default {
   key: "apiclay-manage-websets",
@@ -6,6 +6,11 @@ export default {
   description:
     "Create bulk jobs of up to 10,000 rows, check status, read rows, export JSONL or CSV, or pause, resume, cancel, and delete websets. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: true,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,
@@ -44,11 +49,62 @@ export default {
       };
     }
     if (this.action === "create") {
+      props.websetName = { type: "string", label: "Webset Name", optional: true };
+      props.kind = {
+        type: "string",
+        label: "Kind",
+        description: "`route` calls an API once for each row. `extract` reads one web page for each row.",
+        options: ["route", "extract"],
+        default: "route",
+        optional: true,
+      };
+      props.rows = {
+        type: "string",
+        label: "Rows (JSON Array)",
+        description:
+          'Up to 10,000 rows with the same columns, for example `[{"station":"KJFK"},{"station":"KLAX"}]`. For kind `extract`, each row needs the column `url`.',
+        optional: true,
+      };
+      props.target = {
+        type: "string",
+        label: "Route Target (JSON)",
+        description:
+          'For kind `route`: the API to call for each row, for example `{"vendor":"apiweathergov","path":"get_station","method":"GET"}`.',
+        optional: true,
+      };
+      props.mapping = {
+        type: "string",
+        label: "Column Mapping (JSON Array)",
+        description:
+          'For kind `route`: which column fills which input of the API, for example `[{"column":"station","target":"query","name":"stationId"}]`. `target` is `query`, `body`, `header` or `path`.',
+        optional: true,
+      };
+      props.extract = {
+        type: "string",
+        label: "Extract Options (JSON)",
+        description:
+          'For kind `extract`: how each page is read, for example `{"output_mode":"markdown","render_mode":"auto","proxy":{"visibility":"apiclay","type":"residential","country":"US"}}`.',
+        optional: true,
+      };
+      props.concurrency = {
+        type: "integer",
+        label: "Concurrency",
+        description: "How many rows run at the same time, from 1 to 50.",
+        default: 8,
+        optional: true,
+      };
+      props.maxCostCredits = {
+        type: "string",
+        label: "Max Cost Credits",
+        description: "The most credits this job may use. Leave empty for no limit.",
+        optional: true,
+      };
       props.webset = {
         type: "object",
         label: "Webset Payload",
         description:
-          'For kind `"route"`, provide `target` (`{"vendor":"acme-data","path":"search","method":"GET"}`) and `mapping` (`target` is `query`, `body`, `header`, or `path`). For kind `"extract"`, each row needs `"url"` (`[{"url":"PAGE_ADDRESS"}]`) and `extract` uses `{"output_mode":"markdown","render_mode":"auto","proxy":{"visibility":"apiclay","type":"residential","country":"US"}}` (valid `output_mode` values: `markdown`, `text`, `json`, `links`, `semantic_tree`, `xhr_json`; `page_json` is not supported). Terminal status is `"done"` and progress counts are under `counts.total`.',
+          'Advanced. If you fill in this field, only this field is used and the separate fields above are ignored. A value may be JSON text. For kind `"route"`, provide `target` (`{"vendor":"acme-data","path":"search","method":"GET"}`) and `mapping` (`target` is `query`, `body`, `header`, or `path`). For kind `"extract"`, each row needs `"url"` (`[{"url":"PAGE_ADDRESS"}]`) and `extract` uses `{"output_mode":"markdown","render_mode":"auto","proxy":{"visibility":"apiclay","type":"residential","country":"US"}}` (valid `output_mode` values: `markdown`, `text`, `json`, `links`, `semantic_tree`, `xhr_json`; `page_json` is not supported). Terminal status is `"done"` and progress counts are under `counts.total`.',
+        optional: true,
       };
     }
     if (this.action === "rows") {
@@ -83,7 +139,18 @@ export default {
         res = await this.apiclay.listWebsets();
         break;
       case "create":
-        res = await this.apiclay.createWebset({ webset: this.webset });
+        res = await this.apiclay.createWebset({
+          webset: websetPayloadFromFields(this.webset, {
+            name: this.websetName,
+            kind: this.kind,
+            rows: this.rows,
+            target: this.target,
+            mapping: this.mapping,
+            extract: this.extract,
+            concurrency: this.concurrency,
+            maxCostCredits: this.maxCostCredits,
+          }),
+        });
         break;
       case "status":
         if (!id.trim()) throw new Error('websetId is required for action "status"');

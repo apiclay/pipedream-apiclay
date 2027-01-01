@@ -97,6 +97,8 @@ test("all 18 actions + instant source have valid Pipedream metadata, clean label
   for (const act of allActions) {
     assert.ok(act.key.startsWith("apiclay-"), `${act.key} must start with apiclay-`);
     assert.equal(act.type, "action");
+    assert.deepEqual(Object.keys(act.annotations), ["destructiveHint", "openWorldHint", "readOnlyHint"], act.key);
+    assert.ok(Object.values(act.annotations).every((v) => typeof v === "boolean"), act.key);
     assert.match(act.version, /^\d+\.\d+\.\d+$/);
     assert.match(act.description, /https:\/\/apiclay\.com\//, `${act.key} description should include docs URL`);
     assert.doesNotMatch(act.description, /https:\/\/apiclay\.com\/docs\)/, `${act.key} must not link to dead /docs`);
@@ -114,6 +116,13 @@ test("all 18 actions + instant source have valid Pipedream metadata, clean label
       }
     }
   }
+
+  assert.equal(Object.keys(monitorChangedSource.annotations).length, 3);
+  assert.deepEqual(
+    allActions.filter((a) => a.annotations.readOnlyHint).map((a) => a.key).sort(),
+    ["apiclay-describe-api", "apiclay-get-account-status", "apiclay-get-pricing-catalog", "apiclay-import-spec", "apiclay-list-client-apps", "apiclay-search-apis"],
+  );
+  assert.ok([manageMonitorsAction, manageWebsetsAction, callApiAction].every((a) => a.annotations.destructiveHint));
 
   // extractOutputMode is optional so extract-url makes url primary
   assert.equal(apiclayApp.propDefinitions.extractOutputMode.optional, true);
@@ -155,6 +164,8 @@ test("all 18 actions + instant source have valid Pipedream metadata, clean label
   assert.equal(monUpdateProps.monitor.optional, true);
 
   const wsCreateProps = await manageWebsetsAction.additionalProps.call({ action: "create" });
+  // ApiClay refuses a job that reads web pages without a proxy, so the example must have one.
+  assert.match(wsCreateProps.extract.description, /"proxy":\{"visibility":"apiclay"/);
   assert.match(wsCreateProps.webset.description, /"visibility":"apiclay"/);
   assert.match(wsCreateProps.webset.description, /counts\.total/);
   assert.match(wsCreateProps.webset.description, /"done"/);
@@ -1314,41 +1325,128 @@ test("Regression: /v1/api/apiclay/* error attribution, 429 POLICY_LIMIT_EXCEEDED
     },
   );
 
-  // Non-canonical 429/401/402 on /v1/api/apiclay/* still attribute to ApiClay
+  // Non-canonical 401/402/429 on /v1/api/apiclay/runs/* still attribute to ApiClay
   await assert.rejects(
-    () => mkApp(429, { error: "TooManyRequests", message: "Slow down" }).getAsyncRun({ runId: "run_123" }),
+    () => mkApp(401, { error: "Unauthorized", message: "Bad key" }).getAsyncRun({ runId: "run_123" }),
     (err) => {
-      assert.equal(err.code, "RATE_LIMIT_REACHED");
+      assert.equal(err.status, 401);
+      assert.equal(err.code, "AUTH_FAILED");
       assert.doesNotMatch(err.message, /This comes from that API/);
       return true;
     },
   );
   await assert.rejects(
-    () => mkApp(401, { error: "Unauthorized", message: "Bad key" }).extractUrl({ url: "https://example.com" }),
+    () => mkApp(402, { error: "PaymentRequired", message: "No credits" }).getAsyncRun({ runId: "run_123" }),
     (err) => {
-      assert.equal(err.code, "AUTH_FAILED");
+      assert.equal(err.status, 402);
+      assert.equal(err.code, "INSUFFICIENT_BALANCE");
+      assert.doesNotMatch(err.message, /This comes from that API/);
       return true;
     },
   );
   await assert.rejects(
-    () => mkApp(402, { error: "PaymentRequired", message: "No credits" }).extractUrl({ url: "https://example.com" }),
+    () => mkApp(429, { error: "TooManyRequests", message: "Slow down" }).getAsyncRun({ runId: "run_123" }),
     (err) => {
-      assert.equal(err.code, "INSUFFICIENT_BALANCE");
+      assert.equal(err.status, 429);
+      assert.equal(err.code, "RATE_LIMIT_REACHED");
+      assert.doesNotMatch(err.message, /This comes from that API/);
       return true;
     },
   );
 
-  // Query string containing /v1/api/apiclay/ must not spoof third-party attribution
+  // /v1/api/apiclay/extract target webpage 401/402/403/429 (SOURCE_UNAVAILABLE) attributes to upstream, not ApiClay
+  for (const upstreamStatus of [401, 402, 403, 429]) {
+    await assert.rejects(
+      () =>
+        mkApp(upstreamStatus, {
+          error: "SOURCE_UNAVAILABLE",
+          code: "SOURCE_UNAVAILABLE",
+          message: `Upstream answered HTTP ${upstreamStatus}`,
+        }).extractUrl({ url: "https://example.com" }),
+      (err) => {
+        assert.equal(err.status, upstreamStatus);
+        assert.equal(err.code, upstreamStatus === 429 ? "CALLED_API_RATE_LIMIT" : "CALLED_API_ERROR");
+        assert.match(err.message, new RegExp(`Upstream answered HTTP ${upstreamStatus}`));
+        assert.match(err.message, /This comes from that API, not from your ApiClay account/);
+        assert.doesNotMatch(err.message, /ApiClay no longer accepts|Insufficient ApiClay credits|ApiClay rejected|ApiClay rate/);
+        return true;
+      },
+    );
+  }
+
+  // /v1/api/apiclay/extract genuine ApiClay refusals with canonical ownCode still attribute to ApiClay
+  await assert.rejects(
+    () =>
+      mkApp(401, {
+        error: "AUTH_FAILED",
+        code: "AUTH_FAILED",
+        message: "Invalid API key",
+      }).extractUrl({ url: "https://example.com" }),
+    (err) => {
+      assert.equal(err.status, 401);
+      assert.equal(err.code, "AUTH_FAILED");
+      assert.doesNotMatch(err.message, /This comes from that API/);
+      return true;
+    },
+  );
+  await assert.rejects(
+    () =>
+      mkApp(402, {
+        error: "INSUFFICIENT_BALANCE",
+        code: "INSUFFICIENT_BALANCE",
+        message: "Not enough credits",
+      }).extractUrl({ url: "https://example.com" }),
+    (err) => {
+      assert.equal(err.status, 402);
+      assert.equal(err.code, "INSUFFICIENT_BALANCE");
+      assert.doesNotMatch(err.message, /This comes from that API/);
+      return true;
+    },
+  );
+
+  // Query string containing /v1/api/apiclay/runs/ must not spoof third-party attribution
   await assert.rejects(
     () =>
       mkApp(429, { error: "TooManyRequests", message: "Vendor slow down" }).callRoute({
         vendor: "acme",
         path: "search",
-        query: { next: "/v1/api/apiclay/extract" },
+        query: { next: "/v1/api/apiclay/runs/run_123" },
       }),
     (err) => {
       assert.equal(err.code, "CALLED_API_RATE_LIMIT");
       assert.match(err.message, /This comes from that API/);
+      return true;
+    },
+  );
+
+  // Non-429 405 and 413 POLICY_LIMIT_EXCEEDED must not be misclassified as 429 rate limits
+  await assert.rejects(
+    () =>
+      mkApp(405, {
+        error: "POLICY_LIMIT_EXCEEDED",
+        code: "POLICY_LIMIT_EXCEEDED",
+        message: "Only GET is supported for this data source",
+      }).callRoute({ vendor: "acme", path: "search", method: "POST", body: { q: "x" } }),
+    (err) => {
+      assert.equal(err.status, 405);
+      assert.equal(err.code, "POLICY_LIMIT_EXCEEDED");
+      assert.match(err.message, /HTTP 405 \(POLICY_LIMIT_EXCEEDED\): Only GET is supported for this data source/);
+      assert.doesNotMatch(err.message, /rate|Retry shortly|429/i);
+      return true;
+    },
+  );
+  await assert.rejects(
+    () =>
+      mkApp(413, {
+        error: "POLICY_LIMIT_EXCEEDED",
+        code: "POLICY_LIMIT_EXCEEDED",
+        message: "Request payload exceeds 2 MB limit",
+      }).callRoute({ vendor: "acme", path: "upload", method: "POST", body: { data: "large" } }),
+    (err) => {
+      assert.equal(err.status, 413);
+      assert.equal(err.code, "POLICY_LIMIT_EXCEEDED");
+      assert.match(err.message, /HTTP 413 \(POLICY_LIMIT_EXCEEDED\): Request payload exceeds 2 MB limit/);
+      assert.doesNotMatch(err.message, /rate|Retry shortly|429/i);
       return true;
     },
   );
@@ -1397,7 +1495,8 @@ test("Regression: /v1/api/apiclay/* error attribution, 429 POLICY_LIMIT_EXCEEDED
     (err) => {
       assert.equal(err.status, 403);
       assert.equal(err.code, "POLICY_LIMIT_EXCEEDED");
-      assert.doesNotMatch(err.message, /This comes from that API/);
+      assert.match(err.message, /ApiClay rejected this request \(HTTP 403 POLICY_LIMIT_EXCEEDED\)/);
+      assert.doesNotMatch(err.message, /This comes from that API|rate/i);
       return true;
     },
   );
@@ -1553,4 +1652,65 @@ test("Regression: /v1/api/apiclay/* error attribution, 429 POLICY_LIMIT_EXCEEDED
     if (r1?.filePath && fs.existsSync(r1.filePath)) fs.unlinkSync(r1.filePath);
     if (r2?.filePath && fs.existsSync(r2.filePath)) fs.unlinkSync(r2.filePath);
   }
+});
+
+test("Create monitor and webset from separate fields; a filled payload is used alone and may hold JSON text", async () => {
+  let body;
+  const app = makeBoundApp(async (url, init) => {
+    body = JSON.parse(init.body);
+    return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), text: async () => "{}" };
+  });
+  const send = async (action, props) => {
+    await action.run.call({ apiclay: app, action: "create", ...props }, { $: makeDollar() });
+    return body;
+  };
+
+  const props = await manageMonitorsAction.additionalProps.call({ action: "create" });
+  for (const key of ["monitorName", "vendor", "path", "webhookUrl", "monitor"]) assert.equal(props[key].optional, true, key);
+  assert.equal("monitorName" in (await manageMonitorsAction.additionalProps.call({ action: "update" })), false);
+
+  const monitorFields = {
+    monitorName: "Prices", vendor: "acme-data", path: "/pricing", webhookUrl: "https://example.com/hook", intervalSeconds: 600,
+    method: "POST", query: { page: 1 }, body: '{"currency":"usd"}', diffMode: "jsonpath", diffPaths: ["data.items[0].price"], startActive: false,
+  };
+  const monitor = await send(manageMonitorsAction, monitorFields);
+  assert.match(monitor.webhook.secret, /^[0-9a-f]{64}$/);
+  delete monitor.webhook.secret;
+  assert.deepEqual(monitor, {
+    name: "Prices",
+    target: { vendor: "acme-data", path: "pricing", method: "POST", query: { page: "1" }, body: { currency: "usd" } },
+    schedule: { interval_seconds: 600 },
+    diff: { mode: "jsonpath", paths: ["data.items[0].price"] },
+    webhook: { url: "https://example.com/hook" },
+    active: false,
+  });
+  // Old setup: the payload alone, with values as text the way Pipedream delivers them.
+  const textMonitor = await send(manageMonitorsAction, {
+    ...monitorFields,
+    monitor: { name: "[Old]", target: '{"vendor":"x","path":"y","method":"GET"}', schedule: '{"interval_seconds":3600}', webhook: '{"url":"https://example.com/hook"}', active: "false" },
+  });
+  assert.equal(textMonitor.name, "[Old]");
+  assert.deepEqual(textMonitor.target, { vendor: "x", path: "y", method: "GET" });
+  assert.deepEqual(textMonitor.schedule, { interval_seconds: 3600 });
+  assert.match(textMonitor.webhook.secret, /^[0-9a-f]{64}$/);
+  assert.equal(textMonitor.active, false);
+  await assert.rejects(send(manageMonitorsAction, { monitorName: "Prices" }), /Vendor Username/);
+  await assert.rejects(send(manageMonitorsAction, { monitor: { name: "A", target: "{bad" } }), /target/);
+
+  await app.updateMonitor({ monitorId: "m1", monitor: { name: "N", diff: '{"mode":"sha256"}' } });
+  assert.deepEqual(body, { name: "N", diff: { mode: "sha256" } });
+
+  const websetFields = {
+    websetName: "Stations", kind: "route", rows: '[{"station":"KJFK"}]', target: '{"vendor":"apiweathergov","path":"get_station","method":"GET"}',
+    mapping: '[{"column":"station","target":"query","name":"stationId"}]', extract: '{"output_mode":"text"}', concurrency: 4, maxCostCredits: "2.5",
+  };
+  const expected = {
+    name: "Stations", kind: "route", rows: [{ station: "KJFK" }], target: { vendor: "apiweathergov", path: "get_station", method: "GET" },
+    mapping: [{ column: "station", target: "query", name: "stationId" }], concurrency: 4, max_cost_credits: 2.5,
+  };
+  assert.deepEqual(await send(manageWebsetsAction, websetFields), expected);
+  assert.deepEqual((await send(manageWebsetsAction, { ...websetFields, kind: "extract" })).extract, { output_mode: "text" });
+  const { websetName: name, maxCostCredits: max_cost_credits, extract: _unused, ...rest } = websetFields;
+  assert.deepEqual(await send(manageWebsetsAction, { websetName: "Ignored", webset: { name, ...rest, concurrency: "4", max_cost_credits } }), expected);
+  await assert.rejects(send(manageWebsetsAction, { websetName: "X" }), /Rows/);
 });

@@ -6,6 +6,11 @@ export default {
   description:
     "Poll status, cancel, or approve an asynchronous ApiClay run started with Run Asynchronously. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.1",
+  annotations: {
+    destructiveHint: true,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

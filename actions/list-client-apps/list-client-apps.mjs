@@ -6,6 +6,11 @@ export default {
   description:
     "List client apps or inspect one client app with daily usage and SDK snippets. Free. [See the documentation](https://apiclay.com/docs/apiclay-client-apps.md)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: true,
+  },
   type: "action",
   props: {
     apiclay,

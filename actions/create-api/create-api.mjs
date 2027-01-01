@@ -6,6 +6,11 @@ export default {
   description:
     "Create a public or private API listing. Returns status and is_active alongside the created listing. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,

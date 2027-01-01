@@ -6,6 +6,11 @@ export default {
   description:
     "Extract clean Markdown, JSON, links, or text from one webpage or up to 20 webpages over MCP. For slow pages or batches over 30 seconds, use Manage Bulk Websets. Uses credits. [See the documentation](https://apiclay.com/llms.txt)",
   version: "0.0.2",
+  annotations: {
+    destructiveHint: false,
+    openWorldHint: true,
+    readOnlyHint: false,
+  },
   type: "action",
   props: {
     apiclay,
